@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Networks Abdullah · Operator Console</title>
+  <link rel="stylesheet" href="/console.css">
+  <script src="/console.js" defer></script>
+</head>
+<body>
+  <header>
+    <div><span class="course">MCT431 · INDUSTRIAL NETWORKS</span><h1>Operator console</h1></div>
+    <span id="live" class="status" role="status">Connecting</span>
+  </header>
+  <main>
+    <p id="fault" class="fault" role="alert" hidden></p>
+    <section class="panel overview" aria-label="Gateway overview">
+      <div><span>Gateway</span><strong id="state">—</strong><small id="phase"></small></div>
+      <div><span>Production · A</span><strong id="deviceA">—</strong></div>
+      <div><span>Inspection · B</span><strong id="deviceB">—</strong></div>
+      <div><span>Waiting queue</span><strong id="queue">— / 4</strong><small id="active"></small></div>
+    </section>
+    <div class="columns">
+      <section class="panel">
+        <h2>Batch settings</h2>
+        <form id="settings">
+          <label>Target parts<input name="target" type="number" min="1" max="1000" step="1" value="10" required></label>
+          <label>Production cycle <span>ms</span><input name="production_ms" type="number" min="1" max="60000" step="1" value="1000" required></label>
+          <label>Inspection time <span>ms</span><input name="inspection_ms" type="number" min="1" max="60000" step="1" value="250" required></label>
+          <label>Rule parameter <var>k</var><input name="k" type="number" min="-2147483648" max="2147483647" step="1" value="1" required></label>
+          <label>Rule divisor <var>n</var><input name="n" type="number" min="1" max="2147483647" step="1" value="3" required></label>
+          <div class="controls">
+            <button id="start" class="primary" type="submit" disabled>Start</button>
+            <button id="pause" type="button" disabled>Pause</button>
+            <button id="resume" type="button" disabled>Resume</button>
+            <button id="stop" class="stop" type="button" disabled>Stop</button>
+          </div>
+        </form>
+        <p id="notice" class="notice" role="status"></p>
+      </section>
+      <section class="panel">
+        <div class="section-head"><h2>Batch progress</h2><span id="outcome" class="status">No batch</span></div>
+        <div class="totals">
+          <div><span>Produced</span><strong id="produced">0</strong></div>
+          <div><span>PASS</span><strong id="passed" class="good">0</strong></div>
+          <div><span>FAIL</span><strong id="failed" class="bad">0</strong></div>
+        </div>
+        <progress id="progress" value="0" max="1" aria-label="Completed inspections"></progress>
+        <p id="progressText" class="notice">0 inspected</p>
+        <div class="table-scroll">
+          <table><thead><tr><th>Part</th><th>Stage</th><th>Verdict</th><th>Job ID</th></tr></thead><tbody id="parts"></tbody></table>
+        </div>
+      </section>
+    </div>
+    <section class="panel">
+      <h2>Recent events</h2>
+      <div class="table-scroll">
+        <table><thead><tr><th>Time</th><th>Source</th><th>Event</th><th>Stage</th><th>Reference</th><th>Detail</th></tr></thead><tbody id="events"></tbody></table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

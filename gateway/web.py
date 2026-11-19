@@ -1,0 +1,111 @@
+"""Offline operator UI and same-origin HTTP/WebSocket interface."""
+
+import asyncio
+from pathlib import Path
+
+from aiohttp import web
+
+from .controller import CommandRejected
+from .protocol import ProtocolError, decode, exact_fields, is_id, validate_settings
+
+
+DASHBOARD = Path(__file__).resolve().parent.parent / "operator"
+
+
+def create_app(controller):
+    app = web.Application(client_max_size=2048)
+
+    async def index(request):
+        return web.FileResponse(DASHBOARD / "index.html")
+
+    async def asset(request):
+        return web.FileResponse(DASHBOARD / request.match_info["name"])
+
+    async def state(request):
+        return web.json_response(controller.snapshot())
+
+    async def command_status(request):
+        entry = controller.status(request.match_info["cmd_id"])
+        if not entry:
+            return failure("UNKNOWN_COMMAND", 404)
+        return web.json_response(entry)
+
+    async def command(request):
+        if not same_origin(request):
+            return failure("FORBIDDEN_ORIGIN", 403)
+        if request.content_type != "application/json":
+            return failure("UNSUPPORTED_MEDIA_TYPE", 415)
+        try:
+            async with asyncio.timeout(3):
+                body = decode(await request.read())
+            action = body.get("action")
+            if action not in ("start", "pause", "resume", "stop"):
+                raise ProtocolError("unknown action")
+            fields = {"gateway_id", "cmd_id", "action"}
+            exact_fields(body, fields | ({"settings"} if action == "start" else set()))
+            if not is_id(body["gateway_id"]) or not is_id(body["cmd_id"]):
+                raise ProtocolError("invalid operator ID")
+            if action == "start":
+                validate_settings(body["settings"])
+            status = controller.submit(body)
+        except ProtocolError as error:
+            return failure("BAD_REQUEST", 400, str(error))
+        except CommandRejected as error:
+            return failure(error.code, 409)
+        except TimeoutError:
+            return failure("REQUEST_TIMEOUT", 408)
+        except web.HTTPRequestEntityTooLarge:
+            return failure("TOO_LARGE", 413)
+        code = 409 if status["stage"] == "rejected" else 202 if status["stage"] == "accepted" else 200
+        return web.json_response(status, status=code)
+
+    async def websocket(request):
+        if not same_origin(request):
+            return failure("FORBIDDEN_ORIGIN", 403)
+        socket = web.WebSocketResponse(heartbeat=10, max_msg_size=2048)
+        await socket.prepare(request)
+        queue = asyncio.Queue(maxsize=128)
+        queue.put_nowait(controller.snapshot())
+        controller.subscribers.add(queue)
+
+        async def publish():
+            while (message := await queue.get()) is not None:
+                async with asyncio.timeout(3):
+                    await socket.send_json(message)
+            await socket.close(code=1013, message=b"Reconnect for a fresh snapshot")
+
+        async def receive():
+            async for message in socket:
+                if message.type in {web.WSMsgType.TEXT, web.WSMsgType.BINARY}:
+                    await socket.close(code=1008, message=b"Status channel is read-only")
+                    break
+
+        tasks = [asyncio.create_task(publish()), asyncio.create_task(receive())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            controller.subscribers.discard(queue)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await socket.close()
+        return socket
+
+    app.add_routes([
+        web.get("/", index),
+        web.get(r"/{name:console\.css|console\.js}", asset),
+        web.get("/api/state", state),
+        web.get("/api/commands/{cmd_id}", command_status),
+        web.post("/api/commands", command),
+        web.get("/ws", websocket),
+    ])
+    return app
+
+
+def same_origin(request):
+    origin = request.headers.get("Origin")
+    return origin is None or origin == f"{request.scheme}://{request.host}"
+
+
+def failure(code, status, detail=None):
+    return web.json_response({"error": {"code": code, "detail": detail}}, status=status)

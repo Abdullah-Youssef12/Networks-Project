@@ -2,3 +2,6 @@
 __pycache__/
 *.py[cod]
 artifacts/
+.pio/
+.venv-pio/
+firmware/inspection/secrets.h

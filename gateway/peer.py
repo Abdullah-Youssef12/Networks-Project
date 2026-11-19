@@ -144,6 +144,9 @@ class Peer:
             self._lose("LINK_WRITE_FAILED")
             raise StationFailure("LINK_WRITE_FAILED") from error
 
+    def _stale(self, message, reason):
+        self.event("stale_message", message, reason=reason, message_type=message["type"])
+
     def receive(self, message):
         try:
             validate(message, self.device, from_station=True)
@@ -151,7 +154,7 @@ class Peer:
             self.event("invalid_station_message", {"device": self.device}, error=str(error))
             return
         if message["session_id"] != self.session:
-            self.event("stale_message", message, reason="session mismatch")
+            self._stale(message, "session mismatch")
             return
         kind = message["type"]
         if kind == "hello":
@@ -164,23 +167,26 @@ class Peer:
                 self.renew()
             return
         if self.boot_id is None:
-            self.event("stale_message", message, reason="handshake incomplete")
+            self._stale(message, "handshake incomplete")
             return
         if kind == "heartbeat":
-            if message["counter"] > self.heartbeat_counter:
-                self.heartbeat_counter = message["counter"]
-                self.last_seen = self.clock()
-                if not self.ready:
-                    self.ready = True
-                    self.ready_event.set()
-                    self.health(self.device, None)
+            self.receive_heartbeat(message)
             return
         if not self.ready:
-            self.event("stale_message", message, reason="link not ready")
+            self._stale(message, "link not ready")
         elif kind == "part":
             self.part(message)
         else:
             self.receive_reply(message)
+
+    def receive_heartbeat(self, message):
+        if message["counter"] > self.heartbeat_counter:
+            self.heartbeat_counter = message["counter"]
+            self.last_seen = self.clock()
+            if not self.ready:
+                self.ready = True
+                self.ready_event.set()
+                self.health(self.device, None)
 
     def receive_reply(self, message):
         key = correlation(message)
@@ -196,7 +202,7 @@ class Peer:
                 self.event("duplicate_reply", message)
             return
         if pending is None or self.clock() >= pending.deadline:
-            self.event("stale_message", message, reason="no unexpired matching operation")
+            self._stale(message, "no unexpired matching operation")
             return
 
         if message["type"] == "ack":

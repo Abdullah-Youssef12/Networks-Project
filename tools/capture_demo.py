@@ -88,15 +88,17 @@ def reassemble(segments):
     return records
 
 
-def annotate(args, folder, batch):
+def annotate(args, folder, batch, *, simulated=True, prefix=""):
     command = [str(args.wireshark_dir / "tshark.exe"), "-r", str(folder / "inspection.pcapng"),
                "-Y", f"tcp.port == {args.tcp_port} && tcp.len > 0", "-T", "fields"]
-    for field in ("frame.number", "tcp.stream", "tcp.srcport", "tcp.seq_raw", "tcp.payload"):
+    for field in ("frame.number", "tcp.stream", "tcp.srcport", "tcp.seq_raw", "tcp.payload", "frame.time_relative"):
         command.extend(("-e", field))
     output = subprocess.run(command, check=True, capture_output=True, text=True, timeout=20).stdout
     directions = defaultdict(list)
+    frame_time = {}
     for line in output.splitlines():
-        frame, stream, source, seq, payload = line.split("\t")
+        frame, stream, source, seq, payload, at = line.split("\t")
+        frame_time[int(frame)] = float(at)
         directions[(stream, source)].append((int(seq), int(frame), bytes.fromhex(payload.replace(":", ""))))
     observed = defaultdict(dict)
     for (stream, _), segments in directions.items():
@@ -116,31 +118,37 @@ def annotate(args, folder, batch):
         if verdict != part["verdict"] or any(m["part_id"] != part["part_id"] for _, _, m in stages.values()):
             raise RuntimeError(f"Capture and controller disagree for {job_id}")
         numbers = [", ".join(map(str, stages[s][1])) for s in ("inspect", "delivered", "accepted", "done")]
-        rows.append([part["part_id"], job_id, stages["inspect"][0], *numbers, verdict])
+        accepted_at = frame_time[stages["accepted"][1][-1]]
+        done_at = frame_time[stages["done"][1][-1]]
+        rows.append([part["part_id"], job_id, stages["inspect"][0], *numbers, verdict,
+                     round((done_at - accepted_at) * 1000, 1)])
     header = ["part_id", "job_id", "tcp_stream", "inspect_frames", "delivered_frames",
-              "accepted_frames", "done_frames", "verdict"]
-    with (folder / "frame-index.csv").open("w", newline="", encoding="utf-8") as file:
+              "accepted_frames", "done_frames", "verdict", "inspection_observed_ms"]
+    with (folder / f"{prefix}frame-index.csv").open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
         writer.writerow(header)
         writer.writerows(rows)
     lines = [
-        "# Simulated TCP inspection exchange", "",
+        f"# {'Simulated' if simulated else 'Physical'} TCP inspection exchange", "",
         f"Batch ID `{batch['batch_id']}`", "",
-        "ESP32 A used the framed serial stand-in. ESP32 B used the software TCP station.",
+        ("ESP32 A used the framed serial stand-in. ESP32 B used the software TCP station."
+         if simulated else "ESP32 A used physical USB serial. ESP32 B used TCP over the iPhone hotspot."),
         f"Open `inspection.pcapng` and filter `tcp.port == {args.tcp_port}`.",
         "Use Follow TCP Stream for the length-prefixed JSON. The frame index gives the request,",
         "received ACKs and completed verdict for every job.", "",
-        "| Part | Job ID | TCP stream | Request | Delivered | Accepted | Done | Verdict |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Part | Job ID | TCP stream | Request | Delivered | Accepted | Done | Verdict | Accepted to done (ms) |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | ---: |",
         *("| " + " | ".join(map(str, row)) + " |" for row in rows),
-        "", "Result: 10 produced, 7 PASS, 3 FAIL. FAIL parts: 2, 5, 8.",
+        "", (f"Result: {batch['produced']} produced, {batch['accepted']} PASS, {batch['rejected']} FAIL. "
+             f"FAIL parts: {', '.join(str(p['part_id']) for p in batch['parts'] if p['verdict'] == 'FAIL')}."),
         "", "The waiting queue stayed shallow because the inspection time was below the production interval.",
         "At millisecond resolution, arrival and immediate dispatch can share a timestamp. The CSV retains both events.",
     ]
-    (folder / "annotation.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (folder / f"{prefix}annotation.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return [row[-1] for row in rows]
 
 
-def plot_queue(folder, batch_id):
+def plot_queue(folder, batch_id, *, simulated=True):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -156,7 +164,8 @@ def plot_queue(folder, batch_id):
                color="#08756b", marker=".", s=18, label="Observed nonzero depth")
     ax.axhline(4, color="#b43a35", linestyle="--", label="Capacity")
     ax.set(xlabel="Time from batch acceptance (s)", ylabel="Waiting parts",
-           title="Simulated normal batch · gateway inspection queue", yticks=range(5), ylim=(-0.2, 4.4))
+           title=f"{'Simulated' if simulated else 'Physical'} batch · gateway inspection queue",
+           yticks=range(5), ylim=(-0.2, 4.4))
     ax.grid(axis="y", alpha=0.2)
     ax.legend(loc="center right", frameon=False)
     fig.savefig(folder / "queue-depth.png", dpi=160)

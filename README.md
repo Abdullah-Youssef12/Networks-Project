@@ -1,6 +1,6 @@
 # Networks Abdullah
 
-Personal MCT431 Milestone 1 gateway, operator console and simulated ESP32 bench.
+MCT431 Milestone 1 production and inspection system. This repository includes the gateway, lightweight operator console, both ESP32 firmware projects, and the simulator and verification tools.
 
 ## Run on Windows
 
@@ -14,14 +14,18 @@ py -3.12 -m venv .venv
 
 Open [the operator console](http://127.0.0.1:8080/). When both stations are online, press **Start** with the default settings. Expect 10 produced, **7 PASS and 3 FAIL**, with failures on 2, 5 and 8. The simulator uses the SLIP/ATR codec over a duplex in-memory stream and the actual TCP listener with a loopback inspection client. If 8080 is occupied, add `--http-port 8081` and use that port in the browser.
 
-For hardware mode, replace `COM4` with A's actual USB port and have B connect to the gateway's LAN address on TCP 9000.
+## Run with the physical ESP32s
+
+Build and flash A (production) and B (inspection) with the [firmware setup and verification runbook](docs/verification.md). B joins the local Wi-Fi and initiates the TCP connection to the gateway on port 9000. Use A's actual COM port and bind the server to the gateway's Wi-Fi address.
 
 ```powershell
 .\.venv\Scripts\python.exe -m serial.tools.list_ports
-.\.venv\Scripts\python.exe -m gateway --serial-port COM4
+.\.venv\Scripts\python.exe -m gateway --serial-port COM8 --host <gateway-wifi-ip>
 ```
 
-Use a private 2.4 GHz hotspot or isolated router. If needed, allow inbound TCP 8080 and 9000 on that network. From the operator laptop, browse to `http://<gateway-ip>:8080/`. The application uses local assets and links. Physical integration and an offline cold start remain to be verified with the boards and second laptop.
+Use a private 2.4 GHz hotspot or isolated router. If needed, allow inbound TCP 8080 and 9000 on that network. From the operator laptop on the same network, browse to `http://<gateway-wifi-ip>:8080/`. **Job 002 · Part 2** is the display label. Expand **Full job ID** in the console to get the original ID for Wireshark.
+
+The physical acceptance run passed all 15 checks, including a Start command and completed WebSocket snapshot on a separate laptop. The default settings produced **7 PASS / 3 FAIL**, and the changed rule produced **8 PASS / 2 FAIL** without reflashing. The upstream-disconnected cold start was outside that run. See the [measured results](docs/verification.md#physical-acceptance-results).
 
 ## System
 

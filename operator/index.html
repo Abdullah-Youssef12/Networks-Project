@@ -3,61 +3,69 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Networks Abdullah · Operator Console</title>
-  <link rel="stylesheet" href="/console.css">
-  <script src="/console.js" defer></script>
+  <title>MCT 431 Batch Console</title>
+  <link rel="stylesheet" href="console.css">
+  <script defer src="console.js"></script>
 </head>
 <body>
-  <header>
-    <div><span class="course">MCT431 · INDUSTRIAL NETWORKS</span><h1>Operator console</h1></div>
-    <span id="live" class="status" role="status">Connecting</span>
-  </header>
-  <main>
-    <p id="fault" class="fault" role="alert" hidden></p>
-    <section class="panel overview" aria-label="Gateway overview">
-      <div><span>Gateway</span><strong id="state">—</strong><small id="phase"></small></div>
-      <div><span>Production · A</span><strong id="deviceA">—</strong></div>
-      <div><span>Inspection · B</span><strong id="deviceB">—</strong></div>
-      <div><span>Waiting queue</span><strong id="queue">— / 4</strong><small id="active"></small></div>
-    </section>
-    <div class="columns">
-      <section class="panel">
-        <h2>Batch settings</h2>
+  <header class="top"><div class="shell header">
+    <div><p class="course">MCT 431 / Industrial Networks</p><h1>Batch console</h1></div>
+    <div class="connection"><span id="live" class="pill" role="status">Connecting</span><span id="state" class="pill" data-state="Idle">Idle</span></div>
+  </div></header>
+  <main class="shell">
+    <p class="notice" id="notice" role="status" hidden></p>
+    <div class="overview">
+      <section class="panel setup" aria-labelledby="setup-title">
+        <h2 id="setup-title">Batch settings</h2>
         <form id="settings">
           <label>Target parts<input name="target" type="number" min="1" max="1000" step="1" value="10" required></label>
-          <label>Production cycle <span>ms</span><input name="production_ms" type="number" min="1" max="60000" step="1" value="1000" required></label>
-          <label>Inspection time <span>ms</span><input name="inspection_ms" type="number" min="1" max="60000" step="1" value="250" required></label>
-          <label>Rule parameter <var>k</var><input name="k" type="number" min="-2147483648" max="2147483647" step="1" value="1" required></label>
-          <label>Rule divisor <var>n</var><input name="n" type="number" min="1" max="2147483647" step="1" value="3" required></label>
+          <div class="pair">
+            <label>Production cycle <span>ms</span><input name="production_ms" type="number" min="1" max="60000" step="1" value="1000" required></label>
+            <label>Inspection time <span>ms</span><input name="inspection_ms" type="number" min="1" max="60000" step="1" value="250" required></label>
+          </div>
+          <div class="pair">
+            <label>Rule offset <span>K</span><input name="k" type="number" min="-2147483648" max="2147483647" step="1" value="1" required></label>
+            <label>Rule divisor <span>N</span><input name="n" type="number" min="1" max="2147483647" step="1" value="3" required></label>
+          </div>
+          <p class="rule">FAIL when <code>(part_id + K) mod N = 0</code></p>
           <div class="controls">
-            <button id="start" class="primary" type="submit" disabled>Start</button>
-            <button id="pause" type="button" disabled>Pause</button>
-            <button id="resume" type="button" disabled>Resume</button>
-            <button id="stop" class="stop" type="button" disabled>Stop</button>
+            <button type="submit" id="start" disabled data-action="start">Start batch</button>
+            <button type="button" id="pause" disabled data-action="pause">Pause</button>
+            <button type="button" id="resume" disabled data-action="resume">Resume</button>
+            <button type="button" id="stop" disabled data-action="stop">Stop</button>
           </div>
         </form>
-        <p id="notice" class="notice" role="status"></p>
       </section>
-      <section class="panel">
-        <div class="section-head"><h2>Batch progress</h2><span id="outcome" class="status">No batch</span></div>
-        <div class="totals">
-          <div><span>Produced</span><strong id="produced">0</strong></div>
-          <div><span>PASS</span><strong id="passed" class="good">0</strong></div>
-          <div><span>FAIL</span><strong id="failed" class="bad">0</strong></div>
+      <section class="panel monitor" aria-labelledby="monitor-title">
+        <div class="section-head"><h2 id="monitor-title">Batch progress</h2><span id="batch">No active batch</span></div>
+        <p id="outcome" class="outcome" role="status"></p>
+        <dl class="metrics">
+          <div><dt>Produced</dt><dd id="produced">0</dd></div>
+          <div><dt>Inspected</dt><dd id="inspected">0 / 0</dd></div>
+          <div><dt>Accepted</dt><dd id="accepted" class="pass">0</dd></div>
+          <div><dt>Rejected</dt><dd id="rejected" class="fail">0</dd></div>
+        </dl>
+        <progress id="progress" aria-label="Batch inspection progress" max="1" value="0"></progress>
+        <div class="queue"><div class="section-head"><h3 id="queue-label">Waiting queue</h3><span id="depth">0 / 4</span></div>
+          <progress id="queue" aria-label="Inspection queue depth" max="4" value="0"></progress>
+          <small id="active"></small>
         </div>
-        <progress id="progress" value="0" max="1" aria-label="Completed inspections"></progress>
-        <p id="progressText" class="notice">0 inspected</p>
-        <div class="table-scroll">
-          <table><thead><tr><th>Part</th><th>Stage</th><th>Verdict</th><th>Job ID</th></tr></thead><tbody id="parts"></tbody></table>
-        </div>
+        <dl class="links">
+          <div><dt>Production A <small>USB serial</small></dt><dd id="production-link">—</dd></div>
+          <div><dt>Inspection B <small>Wi-Fi TCP</small></dt><dd id="inspection-link">—</dd></div>
+        </dl>
       </section>
     </div>
-    <section class="panel">
-      <h2>Recent events</h2>
-      <div class="table-scroll">
-        <table><thead><tr><th>Time</th><th>Source</th><th>Event</th><th>Stage</th><th>Reference</th><th>Detail</th></tr></thead><tbody id="events"></tbody></table>
-      </div>
-    </section>
+    <div class="details">
+      <section class="panel"><h2 id="parts-title">Batch parts</h2><div class="table-wrap" role="region" aria-labelledby="parts-title" tabindex="0"><table>
+        <thead><tr><th scope="col">Part</th><th scope="col">Job ID</th><th scope="col">Stage</th><th scope="col">Verdict</th></tr></thead>
+        <tbody id="parts"></tbody>
+      </table></div></section>
+      <section class="panel"><h2 id="activity-title">Message activity</h2><p class="stage-clock">Live timestamps are seconds since gateway startup.</p><div class="table-wrap" role="region" aria-labelledby="activity-title" tabindex="0"><table>
+        <thead><tr><th scope="col">Action / ID</th><th scope="col">Delivered</th><th scope="col">Accepted</th><th scope="col">Completion / result</th></tr></thead>
+        <tbody id="activity"></tbody>
+      </table></div></section>
+    </div>
   </main>
 </body>
 </html>

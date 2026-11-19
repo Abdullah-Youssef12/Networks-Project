@@ -349,7 +349,7 @@ class Controller:
 
         def count_verdict(message):
             if self.batch is not batch or batch.outcome is not None:
-                self.event("stale_message", message, reason="batch fenced")
+                self.event("stale_message", message, reason="batch fenced", message_type=message["type"])
                 return
             part["verdict"] = message["result"]["verdict"]
             part["stage"] = "completed"

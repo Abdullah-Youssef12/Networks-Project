@@ -1,24 +1,10 @@
 #include "../station.h"
+#include "../atr.h"
 
 namespace {
 constexpr uint8_t END = 0xC0, ESC = 0xDB, ESC_END = 0xDC, ESC_ESC = 0xDD;
 constexpr size_t ATR_OVERHEAD = 10;
 constexpr uint8_t MAX_SENDS = 3;
-
-uint16_t crc16(const uint8_t *data, size_t length) {
-  uint16_t crc = 0xFFFF;
-  while (length--) {
-    crc ^= static_cast<uint16_t>(*data++) << 8;
-    for (int bit = 0; bit < 8; ++bit) {
-      crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1;
-    }
-  }
-  return crc;
-}
-
-uint16_t read16(const uint8_t *data) {
-  return (static_cast<uint16_t>(data[0]) << 8) | data[1];
-}
 
 void writeEscaped(uint8_t byte) {
   if (byte == END || byte == ESC) {
@@ -167,7 +153,15 @@ void handlePartAck(JsonObjectConst message) {
 }
 
 void handleFrame(const uint8_t *frame, size_t frameSize) {
-  if (frameSize <= ATR_OVERHEAD || read16(frame) != 0) return;
+  if (frameSize <= ATR_OVERHEAD) return;
+  if (read16(frame)) {
+    if (phase != Phase::Running && phase != Phase::Paused && validTest(frame, frameSize)) {
+      Serial.write(END);
+      for (size_t i = 0; i < frameSize; ++i) writeEscaped(frame[i]);
+      Serial.write(END);
+    }
+    return;
+  }
   const size_t length = read16(frame + 6);
   if (frameSize != length + ATR_OVERHEAD || length > MAX_BODY ||
       crc16(frame, length + 8) != read16(frame + length + 8)) return;

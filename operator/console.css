@@ -54,7 +54,9 @@ progress::-webkit-progress-value { background: var(--teal); }
 .queue progress { margin-top: 10px; }
 .links { margin: 0; border-top: 1px solid var(--line); }
 .links div { display: flex; justify-content: space-between; padding-block: 10px 0; gap: 8px; }
-.links small { margin-left: .45rem; }
+.links dt small { margin-left: .45rem; }
+.links dd { text-align: right; }
+.links dd small { display: block; }
 .table-wrap { max-height: 320px; margin-top: 12px; overflow: auto; }
 table { width: 100%; border-collapse: collapse; font-size: .83rem; }
 th, td { text-align: left; padding: .6rem .35rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
@@ -70,3 +72,16 @@ td small { display: block; }
 .stage-clock { color: var(--muted); font-size: .83rem; margin: .55rem 0 0; }
 td details { margin-top: .2rem; }
 td summary { color: var(--muted); cursor: pointer; font-size: .78rem; }
+
+[hidden] { display: none !important; }
+.modes { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-block: 16px; }
+.modes [aria-pressed="true"] { color: var(--teal); border-color: currentColor; opacity: 1; }
+#source { margin-left: auto; color: var(--muted); font-size: .85rem; }
+.transport { margin-top: 14px; }
+select { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 6px;
+  border-radius: 7px; background: var(--bg); color: var(--text); font: inherit; border: 1px solid var(--line); }
+a { color: var(--teal); }
+#suite { overflow-wrap: anywhere; }
+#measurements dd { font-size: 1.1rem; }
+#comparison div { display: grid; align-items: center; grid-template-columns: 2fr 3fr 1fr; gap: 10px; margin-top: 12px; font-size: .86rem; }
+#comparison strong { text-align: right; }

@@ -18,6 +18,11 @@ from .web import create_app
 @asynccontextmanager
 async def bench(args, evidence, *, drop_a=None, drop_b=None):
     controller = Controller(evidence)
+    from .benchmark import Benchmark
+    controller.benchmark = Benchmark(controller, args.simulate)
+    if getattr(args, "mqtt", False):
+        from .mqtt import Broker
+        controller.broker = Broker(controller, args.host)
     tasks = set()
     tcp_writers = set()
     stations = {}
@@ -66,6 +71,9 @@ async def bench(args, evidence, *, drop_a=None, drop_b=None):
             background(connect_serial())
         yield controller, stations
     finally:
+        await controller.benchmark.close()
+        if controller.broker:
+            controller.broker.close()
         tcp.close()
         await runner.cleanup()
         await controller.close()
@@ -95,6 +103,7 @@ def parse_args():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--simulate", action="store_true")
     mode.add_argument("--serial-port", help="ESP32 A COM port, such as COM4")
+    parser.add_argument("--mqtt", action="store_true", help="Connect to authenticated broker at --host")
     parser.add_argument("--host", default=None, help="Bind address")
     parser.add_argument("--http-port", type=int, default=8080)
     parser.add_argument("--tcp-port", type=int, default=9000)

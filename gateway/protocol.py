@@ -198,6 +198,8 @@ async def read_tcp(reader):
         if not 1 <= length <= MAX_BODY:
             raise ProtocolError("TCP length out of range")
         body = await reader.readexactly(length)
+    if len(body) in (26, 74, 138) and not body.startswith(b"{"):
+        return body, prefix + body
     return decode(body), prefix + body
 
 

@@ -12,6 +12,19 @@ from .protocol import ProtocolError, decode, exact_fields, is_id, validate_setti
 DASHBOARD = Path(__file__).resolve().parent.parent / "operator"
 
 
+def submit_command(controller, body):
+    action = body.get("action")
+    if action not in ("start", "pause", "resume", "stop"):
+        raise ProtocolError("unknown action")
+    fields = {"gateway_id", "cmd_id", "action"}
+    exact_fields(body, fields | ({"settings"} if action == "start" else set()))
+    if not is_id(body["gateway_id"]) or not is_id(body["cmd_id"]):
+        raise ProtocolError("invalid operator ID")
+    if action == "start":
+        validate_settings(body["settings"])
+    return controller.submit(body)
+
+
 def create_app(controller):
     app = web.Application(client_max_size=2048)
 
@@ -20,6 +33,27 @@ def create_app(controller):
 
     async def asset(request):
         return web.FileResponse(DASHBOARD / request.match_info["name"])
+
+    async def mqtt_js(request):
+        path = DASHBOARD.parent / ".local/node_modules/paho-mqtt/paho-mqtt-min.js"
+        if not path.exists():
+            return web.Response(text="", content_type="application/javascript")
+        return web.FileResponse(path)
+
+    async def benchmark(request):
+        if not same_origin(request) or request.content_type != "application/json":
+            return failure("FORBIDDEN", 403)
+        try:
+            body = decode(await request.read())
+            return web.json_response(controller.benchmark.handle(body))
+        except (ProtocolError, ValueError, KeyError, TypeError, AttributeError) as error:
+            return failure("INVALID_BENCHMARK", 400, str(error))
+
+    async def csv_results(request):
+        path = controller.benchmark.summary
+        if not path or not path.exists():
+            return failure("NO_RESULTS", 404)
+        return web.FileResponse(path)
 
     async def state(request):
         return web.json_response(controller.snapshot())
@@ -38,16 +72,7 @@ def create_app(controller):
         try:
             async with asyncio.timeout(3):
                 body = decode(await request.read())
-            action = body.get("action")
-            if action not in ("start", "pause", "resume", "stop"):
-                raise ProtocolError("unknown action")
-            fields = {"gateway_id", "cmd_id", "action"}
-            exact_fields(body, fields | ({"settings"} if action == "start" else set()))
-            if not is_id(body["gateway_id"]) or not is_id(body["cmd_id"]):
-                raise ProtocolError("invalid operator ID")
-            if action == "start":
-                validate_settings(body["settings"])
-            status = controller.submit(body)
+            status = submit_command(controller, body)
         except ProtocolError as error:
             return failure("BAD_REQUEST", 400, str(error))
         except CommandRejected as error:
@@ -93,6 +118,9 @@ def create_app(controller):
 
     app.add_routes([
         web.get("/", index),
+        web.get("/paho.js", mqtt_js),
+        web.post("/api/benchmark", benchmark),
+        web.get("/benchmark.csv", csv_results),
         web.get(r"/{name:console\.css|console\.js}", asset),
         web.get("/api/state", state),
         web.get("/api/commands/{cmd_id}", command_status),

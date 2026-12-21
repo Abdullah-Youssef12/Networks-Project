@@ -3,9 +3,18 @@
 #include <cerrno>
 #include "../station.h"
 #include "secrets.h"
+#include "benchmark.h"
 
 namespace {
 WiFiClient tcp;
+bool homeNetwork = true;
+bool servicesRunning = false;
+uint32_t joiningSince = 0;
+
+void joinNetwork() {
+  joiningSince = millis();
+  WiFi.begin(homeNetwork ? HOME_SSID : WIFI_SSID, homeNetwork ? HOME_PASSWORD : WIFI_PASSWORD);
+}
 bool linkActive = false;
 bool writeFailed = false;
 uint32_t lastDialAt = 0, reconnectMs = 1000;
@@ -161,6 +170,15 @@ void pollInspection(uint32_t now) {
 }
 
 bool handleBody() {
+  if (frameLength == 26 || frameLength == 74 || frameLength == 138) {
+    auto bytes = reinterpret_cast<uint8_t *>(body);
+    if (validTest(bytes, frameLength)) {
+      uint8_t reply[142] = {0, 0, 0, static_cast<uint8_t>(frameLength)};
+      memcpy(reply + 4, bytes, frameLength);
+      return tcp.write(reply, frameLength + 4) == frameLength + 4;
+    }
+    if (body[0] != '{') return true;
+  }
   JsonDocument input;
   if (deserializeJson(input, body, frameLength) || !input.is<JsonObject>()) return false;
   JsonObjectConst message = input.as<JsonObjectConst>();
@@ -208,13 +226,30 @@ void dropLink(uint32_t now) {
 void serviceLink(uint32_t now) {
   if (WiFi.status() != WL_CONNECTED) {
     if (linkActive) dropLink(now);
+    if (servicesRunning) {
+      benchmark::stop();
+      servicesRunning = false;
+      joinNetwork();
+    } else if (elapsed(now, joiningSince, 12000)) {
+      WiFi.disconnect();
+      homeNetwork = !homeNetwork;
+      joinNetwork();
+    }
     return;
   }
+  if (!servicesRunning) {
+    benchmark::start(homeNetwork ? HOME_IP : GATEWAY_IP);
+    servicesRunning = true;
+    Serial.print("Inspector LAN address ");
+    Serial.println(WiFi.localIP());
+  }
+  benchmark::pollUdp();
+  benchmark::pollModbus();
   if (!linkActive) {
     if (!elapsed(now, lastDialAt, reconnectMs)) return;
     lastDialAt = now;
     IPAddress gateway;
-    if (gateway.fromString(GATEWAY_IP) && tcp.connect(gateway, GATEWAY_PORT, 500)) {
+    if (gateway.fromString(homeNetwork ? HOME_IP : GATEWAY_IP) && tcp.connect(gateway, GATEWAY_PORT, 500)) {
       tcp.setNoDelay(true);
       linkActive = true;
       reconnectMs = 1000;
@@ -238,9 +273,10 @@ void setup() {
   station.begin();
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(false);
   Serial.println("Inspection station booted");
+  joinNetwork();
 }
 
 void loop() {

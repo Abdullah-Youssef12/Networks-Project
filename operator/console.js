@@ -5,6 +5,16 @@ const label = (id, value) => { byId(id).textContent = value; };
 const actions = ["start", "pause", "resume", "stop"];
 const terminal = new Set(["completed", "failed", "rejected"]);
 let snapshot;
+let mqttClient;
+let lastMqtt = 0;
+
+function useMqtt() {
+  return byId("transport").value === "MQTT";
+}
+
+function mqttReady() {
+  return mqttClient?.isConnected() && Date.now() - lastMqtt < 3000;
+}
 let socket;
 let lastSnapshot = 0;
 let connectedAt = 0;
@@ -18,13 +28,43 @@ function isLive() {
 
 function updateButtons() {
   const live = isLive();
+  const allowed = live && (!useMqtt() || mqttReady());
   const busy = !snapshot || snapshot.phase || pending;
+  const running = snapshot?.benchmark?.state === "Running";
+  const canSwitch = live && !busy && snapshot.state === "Idle" && !running;
+  for (const mode of ["production", "benchmark"]) {
+    byId(mode).disabled = !canSwitch || snapshot?.mode === mode;
+  }
+  for (const control of byId("test-settings").elements) {
+    control.disabled = running || !live || !Object.values(snapshot.devices).every(device => device.connected);
+  }
+  if (useMqtt() && mqttClient?.isConnected()) {
+    label("broker-state", mqttReady() ? "MQTT connected" : "Waiting for MQTT status");
+  }
   label("live", live ? "Live" : lastSnapshot ? "Stale · reconnecting" : "Connecting");
   byId("live").classList.toggle("pass", live);
-  byId("start").disabled = !live || !!busy || !snapshot.ready;
-  byId("pause").disabled = !live || !!busy || snapshot.state !== "Running";
-  byId("resume").disabled = !live || !!busy || snapshot.state !== "Paused";
-  byId("stop").disabled = !live || !snapshot || ["Stopping", "Recovering"].includes(snapshot.phase);
+  updateDevices(live);
+  byId("transport").disabled = !!pending;
+  byId("start").disabled = !allowed || !!busy || !snapshot.ready;
+  byId("pause").disabled = !allowed || !!busy || snapshot.state !== "Running";
+  byId("resume").disabled = !allowed || !!busy || snapshot.state !== "Paused";
+  byId("stop").disabled = !allowed || !snapshot || ["Stopping", "Recovering"].includes(snapshot.phase);
+}
+
+function updateDevices(live) {
+  const elapsed = Math.max(0, Date.now() - lastSnapshot);
+  for (const [board, name] of [["A", "production"], ["B", "inspection"]]) {
+    const device = live ? snapshot.devices[board] : null;
+    const status = byId(name + "-link");
+    status.textContent = device ? (device.connected ? "Connected" : "Disconnected") : "Unknown";
+    status.classList.toggle("pass", device?.connected === true);
+    status.classList.toggle("fail", device?.connected === false);
+    const age = device?.heartbeat_age_ms;
+    let heartbeat = "Heartbeat unavailable";
+    if (device && !device.connected) heartbeat = "No active heartbeat";
+    else if (Number.isFinite(age)) heartbeat = "Last heartbeat " + ((age + elapsed) / 1000).toFixed(1) + " s ago";
+    label(name + "-heartbeat", heartbeat);
+  }
 }
 
 function jobLabel(partId) {
@@ -122,13 +162,9 @@ function activityRows(data) {
 
 function render(data) {
   snapshot = data;
+  renderBenchmark(data);
   label("state", data.phase || data.state);
   byId("state").dataset.state = data.state;
-  for (const [board, id] of [["A", "production-link"], ["B", "inspection-link"]]) {
-    const online = data.devices[board].connected;
-    label(id, online ? "Online" : "Offline");
-    byId(id).classList.toggle("pass", online);
-  }
   label("depth", data.queue.depth + " / " + data.queue.capacity);
   byId("queue").max = data.queue.capacity;
   byId("queue").value = data.queue.depth;
@@ -201,11 +237,31 @@ async function send(action, settings) {
   const cmd_id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
     byte => byte.toString(16).padStart(2, "0")).join("");
   const body = {gateway_id: snapshot.gateway_id, cmd_id, action, ...(settings ? {settings} : {})};
+  const useBroker = useMqtt();
   pending = body;
   if (!snapshot.fault) setNotice(action + " · sending");
   updateButtons();
   for (let attempt = 0; attempt < 3 && pending?.cmd_id === cmd_id; attempt++) {
     try {
+      if (useBroker) {
+        if (!mqttReady()) {
+          pending = null;
+          setNotice("MQTT disconnected. Check command status before retrying.", true);
+          break;
+        }
+        mqttClient.send("mct431/operator/command", JSON.stringify(body), 1, false);
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        const known = snapshot.commands.find(command => command.cmd_id === cmd_id);
+        if (known) {
+          report(known);
+          break;
+        }
+        if (attempt === 2) {
+          pending = null;
+          setNotice("MQTT command timed out", true);
+        }
+        continue;
+      }
       const response = await fetch("/api/commands", {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify(body), signal: AbortSignal.timeout(3000)
@@ -245,3 +301,117 @@ setInterval(() => {
   updateButtons();
 }, 300);
 connect();
+
+byId("transport").onchange = () => {
+  byId("login").hidden = !useMqtt() || !!mqttClient?.isConnected();
+  byId("broker-state").hidden = !useMqtt();
+  updateButtons();
+};
+
+byId("login").onsubmit = event => {
+  event.preventDefault();
+  if (!window.Paho || !snapshot?.mqtt) {
+    label("broker-state", "MQTT unavailable. Check broker and gateway setup.");
+    return;
+  }
+  const id = "op-" + crypto.getRandomValues(new Uint32Array(2)).join("-");
+  const client = new Paho.Client(location.hostname, 9002, "/mqtt", id);
+  mqttClient = client;
+  lastMqtt = 0;
+  const offline = () => {
+    byId("login").hidden = !useMqtt();
+    label("broker-state", "MQTT disconnected. Check credentials and broker.");
+  };
+  client.onConnectionLost = offline;
+  client.onMessageArrived = message => {
+    const data = JSON.parse(message.payloadString);
+    if (data.type === "snapshot" && data.gateway_id === snapshot?.gateway_id) {
+      lastMqtt = Date.now();
+      if (useMqtt() && data.event_seq >= snapshot.event_seq) render(data);
+    } else if (data.cmd_id && terminal.has(data.stage)) {
+      report(data);
+    }
+  };
+  client.connect({
+    userName: "operator", password: byId("credential").value, timeout: 5,
+    onSuccess: () => {
+      byId("login").hidden = true;
+      client.subscribe("mct431/operator/status");
+      client.subscribe("mct431/operator/ack", {qos: 1});
+    },
+    onFailure: offline
+  });
+  byId("credential").value = "";
+};
+
+async function experiment(action, args = {}) {
+  try {
+    const response = await fetch("/api/benchmark", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({gateway_id: snapshot.gateway_id, action, ...args})
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error.detail || data.error.code);
+    setNotice();
+  } catch (error) {
+    setNotice(error.message, true);
+  }
+}
+
+for (const mode of ["production", "benchmark"]) byId(mode).onclick = () => experiment(mode);
+byId("test-settings").onsubmit = event => {
+  event.preventDefault();
+  const args = Object.fromEntries(new FormData(event.target));
+  experiment(event.submitter.value, {...args, size: Number(args.size), rate: Number(args.rate)});
+};
+
+function renderBenchmark(data) {
+  const active = data.mode === "benchmark";
+  byId("production-content").hidden = active;
+  byId("experiments").hidden = !active;
+  for (const mode of ["production", "benchmark"]) {
+    byId(mode).setAttribute("aria-pressed", String(mode === data.mode));
+  }
+  const test = data.benchmark || {};
+  label("source", test.simulated ? "Simulator" : "ESP32 stations");
+  if (!active) return;
+  label("state", test.state);
+  label("run-state", test.error || test.state);
+  label("suite", test.suite ? "Suite " + test.suite : "");
+  byId("export").hidden = !test.results?.length;
+  const m = test.metrics;
+  if (!m) {
+    label("run-name", "Ready for a test");
+    byId("measurements").replaceChildren();
+    byId("comparison").replaceChildren();
+    byId("run-progress").value = 0;
+    return;
+  }
+  const title = row => row.protocol.toUpperCase() + " · " + row.size + " B · " + row.rate + " Hz · " + row.kind;
+  label("run-name", "Run " + test.run + " / " + test.total + " · " + title(m));
+  byId("run-progress").value = (test.run - 1 + m.sent / 500) / test.total;
+  const fields = [["Sent", m.sent], ["Valid", m.valid], ["Rate (Hz)", m.achieved_hz],
+    ["Goodput (B/s)", m.goodput_Bps], ["Mean (ms)", m.mean_ms], ["P95 (ms)", m.p95_ms],
+    ["Jitter (ms)", m.jitter_ms], ["Success (%)", m.success_pct], ["Missing", m.missing],
+    ["Duplicates", m.duplicates], ["Corrupt", m.corrupt], ["Late", m.late]];
+  byId("measurements").replaceChildren(...fields.map(([name, value]) => {
+    const item = document.createElement("div");
+    const term = document.createElement("dt");
+    term.textContent = name;
+    const detail = document.createElement("dd");
+    detail.textContent = value == null ? "—" : Number(value.toFixed(2));
+    item.append(term, detail);
+    return item;
+  }));
+  const results = test.results || [];
+  byId("comparison").replaceChildren(...results.map(row => {
+    const item = document.createElement("div");
+    const bar = document.createElement("progress");
+    bar.max = Math.max(1, ...results.map(result => result.p95_ms));
+    bar.value = row.p95_ms;
+    const value = document.createElement("strong");
+    value.textContent = row.p95_ms.toFixed(2);
+    item.append(title(row), bar, value);
+    return item;
+  }));
+}

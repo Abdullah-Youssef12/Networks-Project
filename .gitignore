@@ -5,3 +5,6 @@ artifacts/
 .pio/
 .venv-pio/
 firmware/inspection/secrets.h
+
+.local/
+firmware/inspection/local.h

@@ -32,6 +32,9 @@ class CommandRejected(ValueError):
 class Controller:
     def __init__(self, evidence):
         self.evidence = evidence
+        self.mode = "production"
+        self.broker = None
+        self.benchmark = None
         self.gateway_id = new_id()
         self.state = "Idle"
         self.phase = None
@@ -51,7 +54,7 @@ class Controller:
 
     @property
     def ready(self):
-        return self.state == "Idle" and self.phase is None and self.links_healthy
+        return self.mode == "production" and self.state == "Idle" and self.phase is None and self.links_healthy
 
     @property
     def links_healthy(self):
@@ -92,6 +95,8 @@ class Controller:
         return {
             "v": 1, "type": "snapshot", "gateway_id": self.gateway_id, "event_seq": self.sequence,
             "state": self.state, "phase": self.phase, "ready": self.ready, "fault": self.fault,
+            "mode": self.mode, "benchmark": self.benchmark.status if self.benchmark else {},
+            "mqtt": bool(self.broker and self.broker.client.is_connected()),
             "devices": {name: {"connected": peer.ready, "boot_id": peer.boot_id,
                                "heartbeat_age_ms": round((peer.clock() - peer.last_seen) * 1000)
                                if peer.last_seen is not None else None}
@@ -170,6 +175,8 @@ class Controller:
         return self.status(cmd_id)
 
     def _admission_error(self, action):
+        if self.mode != "production":
+            return "BAD_STATE"
         if action == "stop":
             return "BUSY" if self.phase in {"Stopping", "Recovering"} else None
         if self.phase is not None:

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MCT 431 Batch Console</title>
   <link rel="stylesheet" href="console.css">
+  <script defer src="paho.js"></script>
   <script defer src="console.js"></script>
 </head>
 <body>
@@ -14,9 +15,50 @@
   </div></header>
   <main class="shell">
     <p class="notice" id="notice" role="status" hidden></p>
+    <nav class="modes" aria-label="Operating mode">
+      <button id="production" disabled>Production</button>
+      <button id="benchmark" disabled>Benchmarking</button>
+      <span id="source"></span>
+    </nav>
+    <section id="experiments" hidden>
+      <div class="overview">
+        <section class="panel">
+          <h2>Benchmark settings</h2>
+          <form id="test-settings">
+            <label>Protocol<select name="protocol">
+              <option value="serial">USB serial</option><option value="tcp">TCP</option>
+              <option value="udp">UDP</option><option value="mqtt0">MQTT QoS 0</option>
+              <option value="mqtt1">MQTT QoS 1</option><option value="modbus">Modbus TCP</option>
+            </select></label>
+            <div class="pair">
+              <label>Payload (bytes)<select name="size"><option>16</option><option>64</option><option>128</option></select></label>
+              <label>Rate (msg/s)<select name="rate"><option>10</option><option>50</option></select></label>
+            </div>
+            <label>Test type<select name="kind"><option value="normal">Normal</option><option value="fault">Controlled faults</option></select></label>
+            <p class="rule">500 records per run. Full matrix runs all 216 tests with three repetitions per condition.</p>
+            <div class="controls"><button type="submit" value="single">Run once</button><button value="matrix">Full matrix</button></div>
+          </form>
+        </section>
+        <section class="panel">
+          <div class="section-head"><h2 id="run-state">Idle</h2><a id="export" hidden href="/benchmark.csv" download>Export CSV</a></div>
+          <p id="run-name"></p>
+          <progress id="run-progress" aria-label="Suite progress" max="1" value="0"></progress>
+          <dl id="measurements" class="metrics"></dl>
+          <small id="suite"></small>
+        </section>
+      </div>
+      <section class="panel"><h2>Recent runs · P95 round-trip time (ms)</h2><div id="comparison"></div></section>
+    </section>
+    <div id="production-content">
     <div class="overview">
       <section class="panel setup" aria-labelledby="setup-title">
         <h2 id="setup-title">Batch settings</h2>
+        <label class="transport">Command transport<select id="transport"><option>HTTP</option><option>MQTT</option></select></label>
+        <form id="login" hidden>
+          <label>Operator password<input type="password" id="credential" required autocomplete="current-password"></label>
+          <button type="submit">Connect to MQTT</button>
+        </form>
+        <small id="broker-state" role="status"></small>
         <form id="settings">
           <label>Target parts<input name="target" type="number" min="1" max="1000" step="1" value="10" required></label>
           <div class="pair">
@@ -51,8 +93,14 @@
           <small id="active"></small>
         </div>
         <dl class="links">
-          <div><dt>Production A <small>USB serial</small></dt><dd id="production-link">—</dd></div>
-          <div><dt>Inspection B <small>Wi-Fi TCP</small></dt><dd id="inspection-link">—</dd></div>
+          <div>
+            <dt>Production A <small>USB serial</small></dt>
+            <dd><span id="production-link">Unknown</span><small id="production-heartbeat">Heartbeat unavailable</small></dd>
+          </div>
+          <div>
+            <dt>Inspection B <small>Wi-Fi TCP</small></dt>
+            <dd><span id="inspection-link">Unknown</span><small id="inspection-heartbeat">Heartbeat unavailable</small></dd>
+          </div>
         </dl>
       </section>
     </div>
@@ -65,6 +113,7 @@
         <thead><tr><th scope="col">Action / ID</th><th scope="col">Delivered</th><th scope="col">Accepted</th><th scope="col">Completion / result</th></tr></thead>
         <tbody id="activity"></tbody>
       </table></div></section>
+    </div>
     </div>
   </main>
 </body>

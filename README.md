@@ -1,5 +1,9 @@
 # Networks Abdullah
 
+## Milestone 2
+
+See the [physical setup, authenticated MQTT, benchmark matrix and demo guide](docs/milestone-2.md). The new console supports both Production and Benchmarking. The original production-only setup follows.
+
 MCT431 Milestone 1 production and inspection system. This repository includes the gateway, lightweight operator console, both ESP32 firmware projects, and the simulator and verification tools.
 
 ## Run on Windows

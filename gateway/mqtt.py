@@ -14,6 +14,8 @@ STATUS = "mct431/operator/status"
 ACK = "mct431/operator/ack"
 REQUEST = "mct431/benchmark/request"
 RESPONSE = "mct431/benchmark/response"
+UPLINK = "mct431/relay/up"
+DOWNLINK = "mct431/relay/down"
 
 
 class Broker:
@@ -24,6 +26,7 @@ class Broker:
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="mct431-gateway")
         password = json.loads(Path(".local/accounts.json").read_text())["gateway"]
         self.client.username_pw_set("gateway", password)
+        controller.inspector.publish_relay = lambda data: self.client.publish(DOWNLINK, data, qos=0)
         self.client.on_connect = self.on_connect
         self.client.on_message = self.on_message
         self.client.connect_async(host, 1883)
@@ -34,10 +37,13 @@ class Broker:
 
     def on_connect(self, client, userdata, flags, reason, properties):
         if not reason.is_failure:
-            client.subscribe([(COMMAND, 1), (RESPONSE, 1)])
+            client.subscribe([(COMMAND, 1), (RESPONSE, 1), (UPLINK, 0)])
 
     def on_message(self, client, userdata, message):
-        if message.topic == RESPONSE:
+        if message.topic == UPLINK:
+            if not message.retain and len(message.payload) <= 2048:
+                self.loop.call_soon_threadsafe(self.controller.inspector.relay_frame, message.payload)
+        elif message.topic == RESPONSE:
             if self.receive_test and not message.retain:
                 self.loop.call_soon_threadsafe(self.receive_test, message.payload)
         elif message.topic == COMMAND:

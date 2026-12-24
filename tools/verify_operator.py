@@ -17,6 +17,9 @@ def verify(host, folder):
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(f"http://{host}:8080/")
         expect(page.locator("#start")).to_be_enabled(timeout=15000)
+        route = page.locator("[data-panel=route]")  # the twin keeps this in a side panel
+        if route.count():
+            route.click()
         page.select_option("#transport", "MQTT")
         page.fill("#credential", password)
         page.click("#login button")
@@ -31,6 +34,8 @@ def verify(host, folder):
             handle(message);
           };
         }""")
+        if route.count():
+            route.click()
         for action, expected in (("start", "Running"), ("pause", "Paused"),
                                  ("resume", "Running"), ("stop", "Idle"), ("start", "Running")):
             page.click("#" + action)

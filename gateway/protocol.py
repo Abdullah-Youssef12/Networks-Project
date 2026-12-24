@@ -26,6 +26,47 @@ class ProtocolError(ValueError):
     pass
 
 
+# Station management, inspector only. These carry no batch or command identity.
+FROM_B = {"status": {"fw", "path", "ip", "rssi", "wake", "sensor_ok", "sleeps"},
+          "sleep": {"reason", "wake_s"},
+          "ota": {"state", "offset", "error"}}
+TO_B = {"power": {"idle_s", "hold", "sensor"},
+        "net": {"path", "url"},
+        "ota_begin": {"size", "sha256"},
+        "ota_end": set(),
+        "ota_abort": set()}
+MANAGEMENT = FROM_B.keys() | TO_B.keys()
+PATHS = {"direct", "relay"}
+SLEEP_REASONS = {"sensor", "network", "inactivity"}
+WAKE_REASONS = {"boot", "timer", "button", "restart"}
+OTA_STATES = {"ready", "writing", "verified", "failed"}
+
+
+def _text(value, limit):
+    return isinstance(value, str) and len(value) <= limit
+
+
+def validate_management(obj, kind, device, from_station):
+    table = FROM_B if from_station else TO_B
+    if device != "B" or kind not in table:
+        raise ProtocolError("management message sent in the wrong direction")
+    exact_fields(obj, HEADER | table[kind])
+    checks = {
+        "status": lambda: (_text(obj["fw"], 32) and obj["path"] in PATHS and _text(obj["ip"], 45)
+                           and integer(obj["rssi"], -127, 0) and obj["wake"] in WAKE_REASONS
+                           and type(obj["sensor_ok"]) is bool and integer(obj["sleeps"], 0, 2**31)),
+        "sleep": lambda: obj["reason"] in SLEEP_REASONS and integer(obj["wake_s"], 1, 3600),
+        "ota": lambda: (obj["state"] in OTA_STATES and integer(obj["offset"], 0, 2**31)
+                        and _text(obj["error"], 64)),
+        "power": lambda: (integer(obj["idle_s"], 0, 3600) and type(obj["hold"]) is bool
+                          and obj["sensor"] in {"keep", "fail", "clear"}),
+        "net": lambda: obj["path"] in PATHS | {"keep"} and _text(obj["url"], 128),
+        "ota_begin": lambda: integer(obj["size"], 1, 2**22) and _text(obj["sha256"], 64),
+    }
+    if kind in checks and not checks[kind]():
+        raise ProtocolError(f"invalid {kind} message")
+
+
 def new_id():
     return uuid.uuid4().hex
 
@@ -118,6 +159,9 @@ def validate(obj, device, from_station):
         if not integer(obj["counter"], 0, 2**32 - 1):
             raise ProtocolError("invalid heartbeat counter")
         return
+    if kind in MANAGEMENT:
+        validate_management(obj, kind, device, from_station)
+        return
 
     if not is_id(obj.get("batch_id")):
         raise ProtocolError("invalid batch ID")
@@ -191,16 +235,21 @@ def tcp_frame(obj):
 
 
 async def read_tcp(reader):
+    body, raw = await read_frame(reader)
+    if len(body) in (26, 74, 138) and not body.startswith(b"{"):
+        return body, raw
+    return decode(body), raw
+
+
+async def read_frame(reader, limit=MAX_BODY):
     first = await reader.readexactly(1)
     async with asyncio.timeout(FRAME_TIMEOUT):
         prefix = first + await reader.readexactly(3)
         length, = struct.unpack(">I", prefix)
-        if not 1 <= length <= MAX_BODY:
+        if not 1 <= length <= limit:
             raise ProtocolError("TCP length out of range")
         body = await reader.readexactly(length)
-    if len(body) in (26, 74, 138) and not body.startswith(b"{"):
-        return body, prefix + body
-    return decode(body), prefix + body
+    return body, prefix + body
 
 
 def crc(data):

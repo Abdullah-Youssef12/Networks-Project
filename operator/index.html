@@ -3,28 +3,38 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MCT 431 Batch Console</title>
+  <title>MCT 431 Inspection Line</title>
   <link rel="stylesheet" href="console.css">
   <script defer src="paho.js"></script>
   <script defer src="console.js"></script>
 </head>
 <body>
-  <header class="top"><div class="shell header">
-    <div><p class="course">MCT 431 / Industrial Networks</p><h1>Batch console</h1></div>
-    <div class="connection"><span id="live" class="pill" role="status">Connecting</span><span id="state" class="pill" data-state="Idle">Idle</span></div>
-  </div></header>
-  <main class="shell">
+  <header class="top">
+    <div class="brand">
+      <p>MCT 431 · Industrial Networks</p>
+      <h1>Inspection line</h1>
+    </div>
+    <div class="lamps">
+      <span id="state" class="state" data-state="Idle">Idle</span>
+      <span class="lamp" id="lamp-a" data-tone="off"><b>A</b><span id="production-link">Unknown</span><small id="production-heartbeat">No heartbeat</small></span>
+      <span class="lamp" id="lamp-b" data-tone="off"><b>B</b><span id="inspection-link">Unknown</span><small id="inspection-heartbeat">No heartbeat</small></span>
+      <span id="live" class="live" role="status">Connecting</span>
+    </div>
+  </header>
+
+  <main>
     <p class="notice" id="notice" role="status" hidden></p>
     <nav class="modes" aria-label="Operating mode">
       <button id="production" disabled>Production</button>
       <button id="benchmark" disabled>Benchmarking</button>
       <span id="source"></span>
     </nav>
+
     <section id="experiments" hidden>
-      <div class="overview">
+      <div class="columns">
         <section class="panel">
           <h2>Benchmark settings</h2>
-          <form id="test-settings">
+          <form id="test-settings" class="stack">
             <label>Protocol<select name="protocol">
               <option value="serial">USB serial</option><option value="tcp">TCP</option>
               <option value="udp">UDP</option><option value="mqtt0">MQTT QoS 0</option>
@@ -35,86 +45,169 @@
               <label>Rate (msg/s)<select name="rate"><option>10</option><option>50</option></select></label>
             </div>
             <label>Test type<select name="kind"><option value="normal">Normal</option><option value="fault">Controlled faults</option></select></label>
-            <p class="rule">500 records per run. Full matrix runs all 216 tests with three repetitions per condition.</p>
-            <div class="controls"><button type="submit" value="single">Run once</button><button value="matrix">Full matrix</button></div>
+            <p class="hint">500 records per run. Full matrix runs all 216 tests with three repetitions per condition.</p>
+            <div class="buttons"><button type="submit" value="single" class="primary">Run once</button><button value="matrix">Full matrix</button></div>
           </form>
         </section>
         <section class="panel">
-          <div class="section-head"><h2 id="run-state">Idle</h2><a id="export" hidden href="/benchmark.csv" download>Export CSV</a></div>
+          <div class="panel-head"><h2 id="run-state">Idle</h2><a id="export" hidden href="/benchmark.csv" download>Export CSV</a></div>
           <p id="run-name"></p>
           <progress id="run-progress" aria-label="Suite progress" max="1" value="0"></progress>
-          <dl id="measurements" class="metrics"></dl>
+          <dl id="measurements" class="facts"></dl>
           <small id="suite"></small>
         </section>
       </div>
       <section class="panel"><h2>Recent runs · P95 round-trip time (ms)</h2><div id="comparison"></div></section>
     </section>
+
     <div id="production-content">
-    <div class="overview">
-      <section class="panel setup" aria-labelledby="setup-title">
-        <h2 id="setup-title">Batch settings</h2>
-        <label class="transport">Command transport<select id="transport"><option>HTTP</option><option>MQTT</option></select></label>
-        <form id="login" hidden>
-          <label>Operator password<input type="password" id="credential" required autocomplete="current-password"></label>
-          <button type="submit">Connect to MQTT</button>
-        </form>
-        <small id="broker-state" role="status"></small>
+      <section class="line-panel" aria-labelledby="monitor-title">
+        <div class="panel-head">
+          <h2 id="monitor-title">Line</h2>
+          <p class="batch-line"><span id="batch">No active batch</span><strong id="outcome" role="status"></strong></p>
+        </div>
+        <div class="line" id="line">
+          <div class="station" id="station-a">
+            <span class="station-name">Station A</span>
+            <span class="station-job">Production · USB cable</span>
+            <span class="counter"><b id="produced">0</b> made</span>
+            <div class="anchor" id="at-a"></div>
+          </div>
+          <div class="belt">
+            <span class="belt-name">Queue <b id="depth">0 / 4</b></span>
+            <div class="slots"><div class="slot" data-slot="0"></div><div class="slot" data-slot="1"></div><div class="slot" data-slot="2"></div><div class="slot" data-slot="3"></div></div>
+          </div>
+          <div class="station" id="station-b">
+            <span class="station-name">Station B</span>
+            <span class="station-job" id="b-job">Inspection · Wi-Fi</span>
+            <span class="counter" id="b-counter"><b id="inspected">0 / 0</b> inspected</span>
+            <div class="anchor" id="at-b"></div>
+          </div>
+          <div class="bins">
+            <div class="bin pass-bin"><span>Pass <b id="accepted">0</b></span><div class="anchor" id="at-pass"></div></div>
+            <div class="bin fail-bin"><span>Fail <b id="rejected">0</b></span><div class="anchor" id="at-fail"></div></div>
+          </div>
+          <div id="tokens"></div>
+        </div>
+        <progress id="progress" aria-label="Batch inspection progress" max="1" value="0"></progress>
+        <p class="hint">Select a numbered part to see its job ID and times.</p>
+      </section>
+
+      <section class="panel run-panel" aria-labelledby="setup-title">
+        <h2 id="setup-title" class="sr">Run a batch</h2>
         <form id="settings">
-          <label>Target parts<input name="target" type="number" min="1" max="1000" step="1" value="10" required></label>
-          <div class="pair">
-            <label>Production cycle <span>ms</span><input name="production_ms" type="number" min="1" max="60000" step="1" value="1000" required></label>
-            <label>Inspection time <span>ms</span><input name="inspection_ms" type="number" min="1" max="60000" step="1" value="250" required></label>
-          </div>
-          <div class="pair">
-            <label>Rule offset <span>K</span><input name="k" type="number" min="-2147483648" max="2147483647" step="1" value="1" required></label>
-            <label>Rule divisor <span>N</span><input name="n" type="number" min="1" max="2147483647" step="1" value="3" required></label>
-          </div>
-          <p class="rule">FAIL when <code>(part_id + K) mod N = 0</code></p>
-          <div class="controls">
-            <button type="submit" id="start" disabled data-action="start">Start batch</button>
+          <label>Parts<input name="target" type="number" min="1" max="1000" step="1" value="10" required></label>
+          <label>Cycle, ms<input name="production_ms" type="number" min="1" max="60000" step="1" value="1000" required></label>
+          <label>Inspect, ms<input name="inspection_ms" type="number" min="1" max="60000" step="1" value="800" required></label>
+          <label>Rule K<input name="k" type="number" min="-2147483648" max="2147483647" step="1" value="1" required></label>
+          <label>Rule N<input name="n" type="number" min="1" max="2147483647" step="1" value="3" required></label>
+          <div class="buttons">
+            <button type="submit" id="start" class="primary" disabled data-action="start">Start batch</button>
             <button type="button" id="pause" disabled data-action="pause">Pause</button>
             <button type="button" id="resume" disabled data-action="resume">Resume</button>
-            <button type="button" id="stop" disabled data-action="stop">Stop</button>
+            <button type="button" id="stop" class="danger" disabled data-action="stop">Stop</button>
           </div>
         </form>
-      </section>
-      <section class="panel monitor" aria-labelledby="monitor-title">
-        <div class="section-head"><h2 id="monitor-title">Batch progress</h2><span id="batch">No active batch</span></div>
-        <p id="outcome" class="outcome" role="status"></p>
-        <dl class="metrics">
-          <div><dt>Produced</dt><dd id="produced">0</dd></div>
-          <div><dt>Inspected</dt><dd id="inspected">0 / 0</dd></div>
-          <div><dt>Accepted</dt><dd id="accepted" class="pass">0</dd></div>
-          <div><dt>Rejected</dt><dd id="rejected" class="fail">0</dd></div>
-        </dl>
-        <progress id="progress" aria-label="Batch inspection progress" max="1" value="0"></progress>
-        <div class="queue"><div class="section-head"><h3 id="queue-label">Waiting queue</h3><span id="depth">0 / 4</span></div>
-          <progress id="queue" aria-label="Inspection queue depth" max="4" value="0"></progress>
-          <small id="active"></small>
+        <div class="command-route">
+          <p class="hint">A part fails when (part number + K) divides by N.</p>
+          <label class="inline">Send commands by<select id="transport"><option>HTTP</option><option>MQTT</option></select></label>
+          <form id="login" hidden>
+            <label class="inline">Operator password<input type="password" id="credential" required autocomplete="current-password"></label>
+            <button type="submit">Connect to MQTT</button>
+          </form>
+          <small id="broker-state" role="status"></small>
         </div>
-        <dl class="links">
-          <div>
-            <dt>Production A <small>USB serial</small></dt>
-            <dd><span id="production-link">Unknown</span><small id="production-heartbeat">Heartbeat unavailable</small></dd>
-          </div>
-          <div>
-            <dt>Inspection B <small>Wi-Fi TCP</small></dt>
-            <dd><span id="inspection-link">Unknown</span><small id="inspection-heartbeat">Heartbeat unavailable</small></dd>
-          </div>
-        </dl>
       </section>
-    </div>
-    <div class="details">
-      <section class="panel"><h2 id="parts-title">Batch parts</h2><div class="table-wrap" role="region" aria-labelledby="parts-title" tabindex="0"><table>
-        <thead><tr><th scope="col">Part</th><th scope="col">Job ID</th><th scope="col">Stage</th><th scope="col">Verdict</th></tr></thead>
-        <tbody id="parts"></tbody>
-      </table></div></section>
-      <section class="panel"><h2 id="activity-title">Message activity</h2><p class="stage-clock">Live timestamps are seconds since gateway startup.</p><div class="table-wrap" role="region" aria-labelledby="activity-title" tabindex="0"><table>
-        <thead><tr><th scope="col">Action / ID</th><th scope="col">Delivered</th><th scope="col">Accepted</th><th scope="col">Completion / result</th></tr></thead>
-        <tbody id="activity"></tbody>
-      </table></div></section>
-    </div>
+
+      <div class="columns">
+        <section class="panel" aria-labelledby="network-title">
+          <div class="panel-head"><h2 id="network-title">Network</h2><span id="cipher" class="tag"></span></div>
+          <div class="map" id="map" data-path="off">
+            <div class="zone home">
+              <span class="zone-name">Main network</span>
+              <div class="node">Laptop<small>gateway and broker</small></div>
+              <div class="node">Board A<small>USB cable</small></div>
+              <div class="node board-b here-direct">Board B<small id="b-ip-direct"></small></div>
+            </div>
+            <div class="bridge">
+              <span class="wire direct-wire">TCP on the LAN</span>
+              <span class="wire relay-wire">MQTT through a Cloudflare tunnel</span>
+            </div>
+            <div class="zone phone">
+              <span class="zone-name">Second network</span>
+              <div class="node board-b here-relay">Board B<small id="b-ip-relay"></small></div>
+              <p class="zone-empty">Board B is not on this network</p>
+            </div>
+          </div>
+          <p class="path-fact" id="path-fact">Waiting for board B</p>
+          <details class="wire-view">
+            <summary>What travels on the network</summary>
+            <p class="hint">The last message to and from B: the bytes on the wire beside what the gateway reads after decrypting.</p>
+            <div id="samples"></div>
+          </details>
+        </section>
+
+        <section class="panel" aria-labelledby="b-title">
+          <div class="panel-head"><h2 id="b-title">Board B</h2><span id="b-power" class="tag">Unknown</span></div>
+          <p id="b-story" class="story">Waiting for the gateway.</p>
+          <dl class="facts">
+            <div><dt>Firmware</dt><dd id="fw">—</dd></div>
+            <div><dt>Signal</dt><dd id="rssi">—</dd></div>
+            <div><dt>Last wake</dt><dd id="wake-cause">—</dd></div>
+            <div><dt>Sleeps</dt><dd id="sleeps">—</dd></div>
+          </dl>
+          <div class="group">
+            <h3>Sleep and recovery</h3>
+            <div class="buttons">
+              <button type="button" id="sensor-fail" class="danger">Fail the sensor</button>
+              <button type="button" id="sensor-clear">Repair the sensor</button>
+              <button type="button" id="wake">Wake now</button>
+            </div>
+            <form id="idle-form" class="row">
+              <label class="inline">Sleep after idle, s<input id="idle" type="number" min="0" max="3600" value="120" required></label>
+              <button type="submit">Set</button>
+              <small>0 keeps it awake</small>
+            </form>
+          </div>
+          <div class="group">
+            <h3>Network</h3>
+            <div class="segmented" role="group" aria-label="Network path for board B">
+              <button type="button" id="path-direct">Main network</button>
+              <button type="button" id="path-relay">Second network</button>
+            </div>
+          </div>
+          <div class="group">
+            <h3>Firmware update</h3>
+            <form id="ota-form" class="stack">
+              <label>Firmware file (firmware.bin)<input type="file" id="ota-file" accept=".bin" required></label>
+              <div class="row">
+                <label class="inline">Operator password<input type="password" id="ota-password" required autocomplete="current-password"></label>
+                <button type="submit" id="ota-send" class="primary">Update board B</button>
+              </div>
+            </form>
+            <progress id="ota-progress" aria-label="Update progress" max="1" value="0" hidden></progress>
+            <p id="ota-state" role="status"></p>
+          </div>
+        </section>
+      </div>
+
+      <div class="columns">
+        <section class="panel"><h2 id="parts-title">Parts in this batch</h2><div class="table-wrap" role="region" aria-labelledby="parts-title" tabindex="0"><table>
+          <thead><tr><th scope="col">Part</th><th scope="col">Stage</th><th scope="col">Verdict</th><th scope="col">Job ID</th></tr></thead>
+          <tbody id="parts"></tbody>
+        </table></div></section>
+        <section class="panel"><h2 id="activity-title">Message log</h2><p class="hint">Times are seconds since the gateway started.</p><div class="table-wrap" role="region" aria-labelledby="activity-title" tabindex="0"><table>
+          <thead><tr><th scope="col">Message</th><th scope="col">Delivered</th><th scope="col">Accepted</th><th scope="col">Result</th></tr></thead>
+          <tbody id="activity"></tbody>
+        </table></div></section>
+      </div>
     </div>
   </main>
+
+  <dialog id="part-dialog" aria-labelledby="part-title">
+    <h2 id="part-title">Part</h2>
+    <dl class="facts" id="part-facts"></dl>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
 </body>
 </html>

@@ -409,7 +409,8 @@ async def run(args):
                 verification.page.set_default_timeout(8000)
                 await verification.page.goto(verification.base + "/")
             if args.serial_only:
-                stand_in = await connect_inspection(args.host, args.tcp_port)
+                stand_in = await connect_inspection(args.host, args.tcp_port,
+                                                    key=controller.inspector.key)
                 task = asyncio.create_task(stand_in.run())
                 try:
                     await verification.check("serial_hello_heartbeat", verification.ready)

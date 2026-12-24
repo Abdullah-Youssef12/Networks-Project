@@ -1,9 +1,14 @@
 """Process-independent protocol behavior for the two software station stand-ins."""
 
 import asyncio
+import hashlib
+from contextlib import suppress
 from dataclasses import dataclass, field
 
-from .protocol import (ProtocolError, correlation, new_id, reply, station_settings, validate)
+from .protocol import (MANAGEMENT, ProtocolError, correlation, new_id, reply, station_settings,
+                       validate)
+from .secure import Cipher, FROM_STATION
+from .station import MARKER
 from .transport import TcpChannel
 
 
@@ -39,6 +44,12 @@ class SoftwareStation:
         self.part_failed = False
         self.execute_count = {}
         self.silent = False
+        # Inspector management. restart_after is set when the board sleeps or reboots.
+        self.fw, self.sensor_ok, self.sleeps, self.wake = "sim-1", True, 0, "boot"
+        self.restart_after = None
+        self.reported = False
+        self.activity = 0.0
+        self.image = None
 
     @staticmethod
     def clock():
@@ -52,6 +63,7 @@ class SoftwareStation:
         return {"v": 1, "type": kind, "device": self.name, "session_id": self.session, **fields}
 
     async def run(self):
+        self.activity = self.clock()
         tasks = (
             asyncio.create_task(self.channel.run(self.inbox.put_nowait, lambda *args: None)),
             asyncio.create_task(self.receive_forever()),
@@ -92,6 +104,8 @@ class SoftwareStation:
         self.settings = {}
         self.part_response = None
         self.counter, self.remote_counter = 0, -1
+        self.reported = False
+        self.image = None
         self.next_part = 1
         self.paused = self.closed_batch = self.part_failed = False
 
@@ -126,6 +140,11 @@ class SoftwareStation:
                     if message["counter"] > self.remote_counter:
                         self.remote_counter = message["counter"]
                         self.last_seen = self.clock()
+                    if self.name == "B" and not self.reported:
+                        self.reported = True
+                        await self.report()
+                elif kind in MANAGEMENT:
+                    await self.manage(message)
                 elif kind == "ack":
                     if (self.part_response and not self.part_response.done() and
                         message["batch_id"] == self.batch and message["part_id"] == self.next_part and
@@ -133,6 +152,68 @@ class SoftwareStation:
                         self.part_response.set_result(message["stage"] == "accepted")
                 else:
                     await self.request(message)
+
+    async def report(self):
+        await self.send(self.message("status", fw=self.fw, path="direct", ip="127.0.0.1", rssi=-40,
+                                     wake=self.wake, sensor_ok=self.sensor_ok, sleeps=self.sleeps))
+
+    async def nap(self, reason):
+        self.sleeps += 1
+        self.wake = "timer"
+        self.restart_after = 1
+        await self.send(self.message("sleep", reason=reason, wake_s=1))
+        await asyncio.sleep(0.05)
+        await self.channel.close()
+
+    async def manage(self, message):
+        kind = message["type"]
+        if kind == "power":
+            if message["sensor"] == "clear" and not self.sensor_ok:
+                self.sensor_ok = True
+                await self.report()
+            elif message["sensor"] == "fail" and self.sensor_ok:
+                self.sensor_ok = False
+                await self.report()
+            if message["hold"]:
+                self.activity = self.clock()
+            if not self.sensor_ok:
+                await self.nap("sensor")
+            elif not message["hold"] and message["idle_s"] and self.clock() - self.activity >= message["idle_s"]:
+                await self.nap("inactivity")
+        elif kind == "ota_begin":
+            self.image = (message["size"], message["sha256"], bytearray())
+            await self.send(self.message("ota", state="ready", offset=0, error=""))
+        elif kind == "ota_end" and self.image:
+            size, digest, data = self.image
+            marker = MARKER.search(data)
+            if len(data) != size or hashlib.sha256(data).hexdigest() != digest or not marker:
+                await self.send(self.message("ota", state="failed", offset=len(data), error="BAD_IMAGE"))
+                return
+            await self.send(self.message("ota", state="verified", offset=size, error=""))
+            self.fw, self.wake, self.restart_after = marker[1].decode(), "restart", 0.3
+            await asyncio.sleep(0.05)
+            await self.channel.close()
+        elif kind == "ota_abort":
+            self.image = None
+
+    def chunk(self, body):
+        """Firmware chunks arrive encrypted but are not JSON."""
+        try:
+            plain, boot = self.channel.cipher.open(body)
+        except ProtocolError:
+            return False
+        if plain[:1] != b"\xf1":
+            return False
+        if boot == self.channel.boot and self.image:
+            offset, data = int.from_bytes(plain[1:5], "big"), self.image[2]
+            if offset == len(data):
+                data.extend(plain[5:])
+            self.writing = asyncio.ensure_future(self.acknowledge(len(data)))
+        return True
+
+    async def acknowledge(self, offset):
+        with suppress(OSError):  # the link can drop between chunks
+            await self.send(self.message("ota", state="writing", offset=offset, error=""))
 
     def ack(self, request, stage, code=None):
         return reply(request, "ack", stage=stage, error={"code": code} if code else None)
@@ -255,6 +336,14 @@ class SoftwareStation:
         self.running = False
 
 
-async def connect_inspection(host, port, drop=None):
+async def connect_inspection(host, port, drop=None, *, key=None, previous=None):
     reader, writer = await asyncio.open_connection(host, port)
-    return SoftwareStation("B", TcpChannel(reader, writer), drop)
+    channel = TcpChannel(reader, writer)
+    station = SoftwareStation("B", channel, drop)
+    if key:
+        channel.cipher, channel.boot = Cipher(key, FROM_STATION), bytes.fromhex(station.boot_id)
+        channel.accepts_blobs, channel.receive_blob = True, station.chunk
+    if previous:
+        for name in ("fw", "sensor_ok", "sleeps", "wake", "execute_count"):
+            setattr(station, name, getattr(previous, name))
+    return station

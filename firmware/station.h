@@ -156,6 +156,12 @@ class Station {
 
   void begin() { esp_fill_random(boot.bytes, sizeof(boot.bytes)); }
 
+  // A relayed link is slower than the LAN, so the inspector widens this.
+  uint32_t deadline = DEADLINE_MS;
+  const Id &bootId() const { return boot; }
+  bool isBound() const { return bound; }
+  bool isLive() const { return bound && receiveCounterSeen; }
+
   bool receive(JsonObjectConst message) {
     Id incoming;
     if (!number(message["v"], 1, 1) || !same(message["device"].as<const char *>(), device) ||
@@ -198,7 +204,7 @@ class Station {
 
   void tick(uint32_t now) {
     if (!bound) return;
-    if (elapsed(now, received, DEADLINE_MS)) {
+    if (elapsed(now, received, deadline)) {
       invalidate();
       expired();
       return;

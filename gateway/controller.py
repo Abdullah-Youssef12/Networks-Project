@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from .peer import Peer, StationFailure
 from .protocol import new_id, reply, station_settings
+from .station import Inspector
 
 CAPACITY = 4
 PARTS_MAY_ARRIVE = {"Starting production", "Pausing", "Resuming"}
@@ -51,10 +52,13 @@ class Controller:
         self.shutdown_task = None
         self.peers = {name: Peer(name, evidence, self.event, self.health, self.receive_part)
                       for name in ("A", "B")}
+        self.inspector = Inspector(self)
 
     @property
     def ready(self):
-        return self.mode == "production" and self.state == "Idle" and self.phase is None and self.links_healthy
+        return (self.mode == "production" and self.state == "Idle" and self.phase is None
+                and self.peers["A"].ready and (self.peers["B"].ready or self.inspector.wakeable)
+                and self.inspector.sensor_ok and not self.inspector.updating)
 
     @property
     def links_healthy(self):
@@ -108,6 +112,7 @@ class Controller:
                       "produced": len(parts), "accepted": sum(p["verdict"] == "PASS" for p in parts),
                       "rejected": sum(p["verdict"] == "FAIL" for p in parts),
                       "parts": parts} if batch else None,
+            "station": self.inspector.snapshot(),
             "commands": [dict(record["status"]) for record in list(self.commands.values())[-25:]],
             "recent_events": list(self.recent),
         }
@@ -123,6 +128,7 @@ class Controller:
                 now >= self.batch.next_part_deadline):
                 self.enter_fault("PRODUCTION_TIMEOUT", {"device": "A"})
             if now >= next_snapshot:
+                await self.inspector.tick()
                 self.publish_snapshot()
                 next_snapshot = now + 1
             await asyncio.sleep(0.05)
@@ -206,6 +212,10 @@ class Controller:
             self.enter_fault(code)
 
     async def _fresh_links(self):
+        inspector = self.inspector
+        if not self.peers["B"].ready and inspector.wakeable:
+            inspector.wake_requested = True
+            await self.peers["B"].wait_ready(inspector.sleeping["wake_s"] + 25)
         for peer in self.peers.values():
             peer.renew()
         await self._both(*(peer.wait_ready() for peer in self.peers.values()))
@@ -376,4 +386,5 @@ class Controller:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await self.inspector.close()
         await asyncio.gather(*(peer.shutdown() for peer in self.peers.values()))

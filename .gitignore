@@ -8,3 +8,4 @@ firmware/inspection/secrets.h
 
 .local/
 firmware/inspection/local.h
+twin/node_modules/

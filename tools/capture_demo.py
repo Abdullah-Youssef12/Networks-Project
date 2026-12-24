@@ -17,6 +17,7 @@ from aiohttp import ClientSession
 from gateway.__main__ import bench
 from gateway.evidence import Evidence
 from gateway.protocol import MAX_BODY, decode, new_id
+from gateway.secure import Cipher, FROM_GATEWAY, FROM_STATION, MAGIC, OVERHEAD, load_key
 
 
 DEMO_SETTINGS = {"target": 10, "production_ms": 1000, "inspection_ms": 250, "k": 1, "n": 3}
@@ -24,7 +25,8 @@ DEMO_SETTINGS = {"target": 10, "production_ms": 1000, "inspection_ms": 250, "k":
 
 async def run_batch(args, evidence):
     config = SimpleNamespace(host="127.0.0.1", tcp_port=args.tcp_port,
-                             http_port=args.http_port, simulate=True)
+                             http_port=args.http_port, simulate=True,
+                             key=load_key(create=True))
     async with bench(config, evidence), ClientSession() as client:
         base = f"http://127.0.0.1:{args.http_port}"
         async with client.ws_connect(base + "/ws") as socket, asyncio.timeout(17):
@@ -49,7 +51,17 @@ async def run_batch(args, evidence):
     return batch
 
 
-def reassemble(segments):
+def readable(body, key):
+    """Decrypt a captured station message with the lab key, whichever side sent it."""
+    if body[0] != MAGIC:
+        return decode(body)
+    try:
+        return decode(Cipher(key, FROM_GATEWAY).open(body)[0])
+    except ValueError:
+        return decode(Cipher(key, FROM_STATION).open(body)[0])
+
+
+def reassemble(segments, key=None):
     """Reassemble one direction, retaining frame numbers across segment boundaries."""
     records = []
     buffer = bytearray()
@@ -73,9 +85,9 @@ def reassemble(segments):
             raise RuntimeError("Capture ended in a length prefix")
         size, = struct.unpack_from(">I", buffer, offset)
         end = offset + 4 + size
-        if not 1 <= size <= MAX_BODY or end > len(buffer):
+        if not 1 <= size <= MAX_BODY + OVERHEAD or end > len(buffer):
             raise RuntimeError("Invalid or truncated application record in capture")
-        message = decode(bytes(buffer[offset + 4:end]))
+        message = readable(bytes(buffer[offset + 4:end]), key)
         while spans[first_span][0] <= offset:
             first_span += 1
         frames = []
@@ -101,8 +113,9 @@ def annotate(args, folder, batch, *, simulated=True, prefix=""):
         frame_time[int(frame)] = float(at)
         directions[(stream, source)].append((int(seq), int(frame), bytes.fromhex(payload.replace(":", ""))))
     observed = defaultdict(dict)
+    key = load_key()
     for (stream, _), segments in directions.items():
-        for frames, message in reassemble(segments):
+        for frames, message in reassemble(segments, key):
             if message.get("batch_id") != batch["batch_id"] or "job_id" not in message:
                 continue
             stage = message.get("stage", message["type"])
@@ -132,9 +145,10 @@ def annotate(args, folder, batch, *, simulated=True, prefix=""):
         f"# {'Simulated' if simulated else 'Physical'} TCP inspection exchange", "",
         f"Batch ID `{batch['batch_id']}`", "",
         ("ESP32 A used the framed serial stand-in. ESP32 B used the software TCP station."
-         if simulated else "ESP32 A used physical USB serial. ESP32 B used TCP over the iPhone hotspot."),
+         if simulated else "ESP32 A used physical USB serial. ESP32 B used TCP over Wi-Fi."),
         f"Open `inspection.pcapng` and filter `tcp.port == {args.tcp_port}`.",
-        "Use Follow TCP Stream for the length-prefixed JSON. The frame index gives the request,",
+        "Station messages are AES-256-GCM encrypted on the wire; this tool decrypted them with the lab key.",
+        "The frame index gives the request,",
         "received ACKs and completed verdict for every job.", "",
         "| Part | Job ID | TCP stream | Request | Delivered | Accepted | Done | Verdict | Accepted to done (ms) |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | ---: |",

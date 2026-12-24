@@ -42,8 +42,9 @@ function updateButtons() {
     label("broker-state", mqttReady() ? "MQTT connected" : "Waiting for MQTT status");
   }
   label("live", live ? "Live" : lastSnapshot ? "Stale · reconnecting" : "Connecting");
-  byId("live").classList.toggle("pass", live);
+  byId("live").dataset.stale = String(!live && !!lastSnapshot);
   updateDevices(live);
+  updateStationControls(live);
   byId("transport").disabled = !!pending;
   byId("start").disabled = !allowed || !!busy || !snapshot.ready;
   byId("pause").disabled = !allowed || !!busy || snapshot.state !== "Running";
@@ -55,15 +56,21 @@ function updateDevices(live) {
   const elapsed = Math.max(0, Date.now() - lastSnapshot);
   for (const [board, name] of [["A", "production"], ["B", "inspection"]]) {
     const device = live ? snapshot.devices[board] : null;
-    const status = byId(name + "-link");
-    status.textContent = device ? (device.connected ? "Connected" : "Disconnected") : "Unknown";
-    status.classList.toggle("pass", device?.connected === true);
-    status.classList.toggle("fail", device?.connected === false);
-    const age = device?.heartbeat_age_ms;
-    let heartbeat = "Heartbeat unavailable";
-    if (device && !device.connected) heartbeat = "No active heartbeat";
-    else if (Number.isFinite(age)) heartbeat = "Last heartbeat " + ((age + elapsed) / 1000).toFixed(1) + " s ago";
+    const sleeping = board === "B" && live ? snapshot.station.sleeping : null;
+    let tone = "off", text = "Unknown", heartbeat = "No heartbeat";
+    if (sleeping) {
+      tone = "hold";
+      text = "Asleep";
+      heartbeat = "Planned: " + sleepReason[sleeping.reason];
+    } else if (device) {
+      tone = device.connected ? "ok" : "bad";
+      text = device.connected ? "Connected" : "Disconnected";
+      const age = device.heartbeat_age_ms;
+      if (device.connected && Number.isFinite(age)) heartbeat = "Heartbeat " + ((age + elapsed) / 1000).toFixed(1) + " s ago";
+    }
+    label(name + "-link", text);
     label(name + "-heartbeat", heartbeat);
+    byId("lamp-" + board.toLowerCase()).dataset.tone = tone;
   }
 }
 
@@ -89,13 +96,13 @@ function rows(id, entries, empty) {
       const td = document.createElement("td");
       if (Array.isArray(cell)) {
         const [referenceId, title, isJob] = cell;
-        td.textContent = title || (referenceId ? referenceId.slice(0, 12) : "—");
+        td.textContent = title || (referenceId ? referenceId.slice(0, 8) : "—");
         if (referenceId && isJob) {
           const detail = document.createElement("details");
           detail.dataset.ref = title + " " + referenceId;
           detail.open = expanded.has(detail.dataset.ref);
           const summary = document.createElement("summary");
-          summary.textContent = "Full job ID";
+          summary.textContent = "Full ID";
           const identifier = document.createElement("small");
           identifier.textContent = referenceId;
           detail.append(summary, identifier);
@@ -107,6 +114,8 @@ function rows(id, entries, empty) {
         }
         td.title = referenceId || "";
         td.className = title ? "" : "identifier";
+      } else if (cell instanceof Node) {
+        td.append(cell);
       } else {
         td.textContent = cell ?? "—";
         if (cell === "PASS" || cell === "FAIL") td.className = cell === "PASS" ? "pass" : "fail";
@@ -166,14 +175,11 @@ function render(data) {
   label("state", data.phase || data.state);
   byId("state").dataset.state = data.state;
   label("depth", data.queue.depth + " / " + data.queue.capacity);
-  byId("queue").max = data.queue.capacity;
-  byId("queue").value = data.queue.depth;
-  label("active", data.queue.active_job_id ? "One inspection in flight" : "");
   if (data.fault) setNotice("Fault · " + data.fault, true);
   else if (byId("notice").textContent.startsWith("Fault ·")) setNotice();
   const batch = data.batch;
   const inspected = (batch?.accepted || 0) + (batch?.rejected || 0);
-  label("batch", batch ? batch.batch_id.slice(0, 12) : "No active batch");
+  label("batch", batch ? "Batch " + batch.batch_id.slice(0, 8) : "No active batch");
   byId("batch").title = batch?.batch_id || "";
   label("outcome", batch ? batch.outcome || "In progress" : "");
   byId("outcome").dataset.outcome = batch?.outcome || "";
@@ -188,13 +194,16 @@ function render(data) {
   if (lastBatchKey !== batchKey) {
     lastBatchKey = batchKey;
     rows("parts", (batch?.parts || []).map(part => [
-      part.part_id, part.job_id ? [part.job_id, jobLabel(part.part_id), true] : "—", part.stage, part.verdict
-    ]), "No parts yet");
+      partButton(part.part_id), part.stage, part.verdict, part.job_id ? [part.job_id, "", true] : "—"
+    ]), "Start a batch to see its parts");
   }
   if (lastEventKey !== eventKey) {
     lastEventKey = eventKey;
-    rows("activity", activityRows(data), "No messages yet");
+    rows("activity", activityRows(data), "Messages appear here");
   }
+  collectTimes(data);
+  renderLine(data);
+  renderStation(data);
   if (pending && pending.gateway_id !== data.gateway_id) {
     setNotice("Gateway restarted. Previous command outcome is unknown.", true);
     pending = null;
@@ -300,7 +309,7 @@ setInterval(() => {
   }
   updateButtons();
 }, 300);
-connect();
+queueMicrotask(connect);  // after the constants below exist
 
 byId("transport").onchange = () => {
   byId("login").hidden = !useMqtt() || !!mqttClient?.isConnected();
@@ -373,7 +382,7 @@ function renderBenchmark(data) {
     byId(mode).setAttribute("aria-pressed", String(mode === data.mode));
   }
   const test = data.benchmark || {};
-  label("source", test.simulated ? "Simulator" : "ESP32 stations");
+  label("source", test.simulated ? "Simulated stations" : "Real ESP32 boards");
   if (!active) return;
   label("state", test.state);
   label("run-state", test.error || test.state);
@@ -415,3 +424,281 @@ function renderBenchmark(data) {
     return item;
   }));
 }
+
+// ---- the line: parts are real records, placed where the gateway says they are
+
+const sleepReason = {sensor: "sensor failure", inactivity: "nothing to do", network: "network drop"};
+const tokens = new Map();
+const times = new Map();
+let shownBatch = "";
+
+function partButton(partId) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = partId;
+  button.setAttribute("aria-label", "Details of part " + partId);
+  button.onclick = () => showPart(partId);
+  return button;
+}
+
+function collectTimes(data) {
+  const batch = data.batch?.batch_id || "";
+  if (batch !== shownBatch) {
+    shownBatch = batch;
+    times.clear();
+    tokens.forEach(token => token.remove());
+    tokens.clear();
+  }
+  for (const event of data.recent_events) {
+    if (!event.part_id || event.batch_id !== batch) continue;
+    const record = times.get(event.part_id) || {};
+    if (event.kind === "part_stage" && event.stage === "delivered") record.arrived ??= event.at_ms;
+    if (event.kind === "station_stage" && event.device === "B") record[event.stage] ??= event.at_ms;
+    if (event.kind === "verdict") record.verdict ??= event.at_ms;
+    times.set(event.part_id, record);
+  }
+}
+
+function showPart(partId) {
+  const part = snapshot?.batch?.parts.find(item => item.part_id === partId);
+  if (!part) return;
+  const record = times.get(partId) || {};
+  const at = value => value === undefined ? "Not yet" : (value / 1000).toFixed(3) + " s";
+  label("part-title", "Part " + partId);
+  fill("part-facts", [["Job ID", part.job_id || "None"], ["Stage", part.stage], ["Verdict", part.verdict || "Not yet"],
+    ["Reached the gateway", at(record.arrived)], ["Delivered to B", at(record.delivered)],
+    ["Accepted by B", at(record.accepted)], ["Verdict received", at(record.verdict)]]);
+  if (!byId("part-dialog").open) byId("part-dialog").showModal();
+}
+
+function fill(id, fields) {
+  byId(id).replaceChildren(...fields.map(([name, value]) => {
+    const item = document.createElement("div");
+    const term = document.createElement("dt");
+    const detail = document.createElement("dd");
+    term.textContent = name;
+    detail.textContent = value;
+    item.append(term, detail);
+    return item;
+  }));
+}
+
+function placeFor(part, waiting, activeJob) {
+  if (part.verdict) return part.verdict === "PASS" ? "pass" : "fail";
+  if (part.job_id === activeJob && part.stage === "inspecting") return "inspect";
+  if (part.stage === "waiting" && waiting.includes(part.part_id)) return "queue";
+  return null;  // cancelled and overflowed parts are listed in the table only
+}
+
+function renderLine(data) {
+  const parts = data.batch?.parts || [];
+  const waiting = data.queue.waiting_part_ids;
+  const line = byId("line");
+  const origin = line.getBoundingClientRect();
+  if (!origin.width) return;
+  const bins = {pass: [], fail: []};
+  for (const part of parts) if (part.verdict) bins[part.verdict === "PASS" ? "pass" : "fail"].push(part.part_id);
+  const seen = new Set();
+  for (const part of parts) {
+    const place = placeFor(part, waiting, data.queue.active_job_id);
+    if (!place) continue;
+    let anchor, offset = 0;
+    if (place === "queue") anchor = line.querySelector('[data-slot="' + waiting.indexOf(part.part_id) + '"]');
+    else if (place === "inspect") anchor = byId("at-b");
+    else {
+      anchor = byId("at-" + place);
+      const newest = bins[place].length - 1 - bins[place].indexOf(part.part_id);
+      const room = Math.floor((anchor.getBoundingClientRect().width - 34) / 38) + 1;
+      if (newest >= room) continue;
+      offset = newest * 38;
+    }
+    if (!anchor) continue;
+    seen.add(part.part_id);
+    const box = anchor.getBoundingClientRect();
+    const size = place === "pass" || place === "fail" ? 34 : 44;
+    const x = box.left - origin.left + (size === 34 ? offset : (box.width - size) / 2);
+    const y = box.top - origin.top + (box.height - size) / 2;
+    let token = tokens.get(part.part_id);
+    if (!token) {
+      token = partButton(part.part_id);
+      token.className = "token";
+      // Appear at station A, then travel to where the part really is.
+      const from = byId("at-a").getBoundingClientRect();
+      token.style.transform = "translate(" + (from.left - origin.left) + "px," + (from.top - origin.top) + "px)";
+      byId("tokens").append(token);
+      tokens.set(part.part_id, token);
+      token.getBoundingClientRect();
+    }
+    token.dataset.at = place;
+    token.style.transform = "translate(" + x + "px," + y + "px)";
+    token.setAttribute("aria-label", "Part " + part.part_id + ", " + (part.verdict || part.stage));
+  }
+  for (const [id, token] of tokens) {
+    if (!seen.has(id)) {
+      token.remove();
+      tokens.delete(id);
+    }
+  }
+}
+
+window.addEventListener("resize", () => { if (snapshot) renderLine(snapshot); });
+
+// ---- board B: power, network path, encryption and updates
+
+function tag(id, text, tone = "") {
+  const element = byId(id);
+  element.textContent = text;
+  element.dataset.tone = tone;
+}
+
+function renderStation(data) {
+  const station = data.station;
+  const info = station.info;
+  const connected = data.devices.B.connected;
+  const sleeping = station.sleeping;
+  const sensorBad = info.sensor_ok === false || sleeping?.reason === "sensor";
+  let story = "Board B is not connected. It retries, then sleeps and tries again.";
+  if (sleeping) {
+    tag("b-power", "Asleep", "hold");
+    const next = "It checks in again about " + sleeping.wake_s + " s after sleeping.";
+    story = sleeping.reason === "sensor"
+      ? "Sensor failure. B reported it and went into deep sleep. Repair the sensor, or press BOOT on the board."
+      : "Nothing to do, so B is in deep sleep. " + next + " Start batch wakes it.";
+  } else if (connected) {
+    tag("b-power", sensorBad ? "Sensor failed" : "Awake", sensorBad ? "bad" : "");
+    story = data.queue.active_job_id ? "Inspecting a part." :
+      station.idle_s ? "Ready. It will sleep after " + station.idle_s + " s with nothing to do." : "Ready. Idle sleep is off.";
+  } else {
+    tag("b-power", "Not connected", "bad");
+  }
+  if (station.sensor_request === "clear" && sleeping) story = "Repair sent. B picks it up at its next check-in.";
+  if (station.waking && sleeping) story = "Waking B at its next check-in.";
+  if (station.desired_path) story = "Switching B to the " + (station.desired_path === "relay" ? "second network" : "main network") + ".";
+  label("b-story", story);
+  label("fw", info.fw || "—");
+  label("rssi", info.rssi === undefined ? "—" : info.rssi + " dBm");
+  label("wake-cause", {boot: "Power on", timer: "Sleep timer", button: "BOOT button", restart: "Restart"}[info.wake] || "—");
+  label("sleeps", info.sleeps ?? "—");
+
+  const mood = sleeping ? "asleep" : !connected ? "down" : data.queue.active_job_id ? "busy" : "";
+  byId("station-b").dataset.mood = mood;
+  byId("station-a").dataset.mood = data.devices.A.connected ? "" : "down";
+  label("b-job", sleeping ? "Asleep: " + sleepReason[sleeping.reason] : !connected ? "Not connected" :
+    station.path === "relay" ? "Inspection · second network" : "Inspection · main network");
+
+  const path = connected ? station.path : null;
+  byId("map").dataset.path = path || "off";
+  label("b-ip-direct", info.ip || "");
+  label("b-ip-relay", info.ip || "");
+  tag("cipher", station.encrypted ? "AES-256-GCM encrypted" : "Not encrypted", station.encrypted ? "wire" : "bad");
+  label("path-fact", !path ? "Board B is offline" :
+    (path === "relay" ? "Two separate networks, joined only through the tunnel." : "Direct TCP on one network.") +
+    (station.rtt_ms ? " Last reply took " + station.rtt_ms + " ms." : ""));
+  renderSamples(station.sample);
+  renderUpdate(station.ota);
+  if (document.activeElement !== byId("idle")) byId("idle").value = station.idle_s;
+}
+
+let sampleKey = "";
+function renderSamples(sample) {
+  const key = JSON.stringify(sample);
+  if (key === sampleKey) return;
+  sampleKey = key;
+  byId("samples").replaceChildren(...[["tx", "Gateway to B"], ["rx", "B to gateway"]].flatMap(([direction, title]) => {
+    const item = sample[direction];
+    if (!item) return [];
+    const block = document.createElement("div");
+    block.className = "sample";
+    const heading = document.createElement("h4");
+    heading.textContent = title + " · " + item.type + " · " + item.size + " bytes";
+    const wire = document.createElement("pre");
+    wire.textContent = item.wire.match(/../g).join(" ") + (item.size * 2 > item.wire.length ? " …" : "");
+    const plain = document.createElement("pre");
+    plain.className = "open";
+    plain.textContent = JSON.stringify(item.plain, null, 1);
+    block.append(heading, wire, plain);
+    return [block];
+  }));
+}
+
+let uploadError = "";
+function renderUpdate(ota) {
+  const bar = byId("ota-progress");
+  const active = ["starting", "sending", "verifying", "restarting"].includes(ota.state);
+  bar.hidden = !active;
+  bar.value = ota.size ? (ota.offset || 0) / ota.size : 0;
+  const text = {
+    idle: "", starting: "Asking B to prepare its spare slot…",
+    sending: "Sending " + ota.version + ": " + Math.round(100 * bar.value) + "%",
+    verifying: "B is checking the size and SHA-256…",
+    restarting: "Restarting on " + ota.version + ". B keeps it only if it reaches the gateway.",
+    done: "Updated from " + ota.previous + " to " + ota.version + ".",
+    failed: "Update failed: " + ota.error,
+  }[ota.state] || "";
+  label("ota-state", uploadError || text);
+  byId("ota-state").dataset.tone = uploadError || ota.state === "failed" ? "bad" : ota.state === "done" ? "ok" : "";
+}
+
+function updateStationControls(live) {
+  if (!snapshot) return;
+  const station = snapshot.station;
+  const connected = live && snapshot.devices.B.connected;
+  const sleeping = live && !!station.sleeping;
+  const updating = ["starting", "sending", "verifying", "restarting"].includes(station.ota.state);
+  const sensorBad = station.info.sensor_ok === false || station.sleeping?.reason === "sensor";
+  const idle = snapshot.state === "Idle" && !snapshot.phase && snapshot.mode === "production";
+  byId("sensor-fail").disabled = !connected || updating || sensorBad;
+  byId("sensor-clear").disabled = !live || !sensorBad;
+  byId("wake").disabled = !sleeping || station.sleeping.reason === "sensor";
+  for (const [id, path] of [["path-direct", "direct"], ["path-relay", "relay"]]) {
+    const button = byId(id);
+    button.setAttribute("aria-pressed", String(connected && station.path === path));
+    button.disabled = !connected || !idle || updating || station.path === path || (path === "relay" && !station.relay_url);
+    button.title = path === "relay" && !station.relay_url ? "Start the gateway with --relay to use the hotspot" : "";
+  }
+  byId("ota-send").disabled = !connected || !idle || updating;
+}
+
+async function stationRequest(action, value = null) {
+  try {
+    const response = await fetch("/api/station", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({gateway_id: snapshot.gateway_id, action, value})
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error.detail || data.error.code);
+    setNotice();
+  } catch (error) {
+    setNotice(error.message, true);
+  }
+}
+
+byId("sensor-fail").onclick = () => stationRequest("sensor_fail");
+byId("sensor-clear").onclick = () => stationRequest("sensor_clear");
+byId("wake").onclick = () => stationRequest("wake");
+byId("path-direct").onclick = () => stationRequest("network", "direct");
+byId("path-relay").onclick = () => stationRequest("network", "relay");
+byId("idle-form").onsubmit = event => {
+  event.preventDefault();
+  stationRequest("idle_timeout", Number(byId("idle").value));
+  byId("idle").blur();
+};
+byId("ota-form").onsubmit = async event => {
+  event.preventDefault();
+  uploadError = "";
+  const file = byId("ota-file").files[0];
+  try {
+    const response = await fetch("/api/firmware", {
+      method: "POST", body: await file.arrayBuffer(),
+      headers: {"Content-Type": "application/octet-stream", "X-Operator-Password": byId("ota-password").value}
+    });
+    byId("ota-password").value = "";
+    if (!response.ok) {
+      const data = await response.json();
+      throw new Error(data.error.detail || data.error.code);
+    }
+  } catch (error) {
+    uploadError = error.message;
+  }
+  if (snapshot) renderUpdate(snapshot.station.ota);
+};

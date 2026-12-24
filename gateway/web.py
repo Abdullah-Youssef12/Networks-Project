@@ -1,12 +1,15 @@
 """Offline operator UI and same-origin HTTP/WebSocket interface."""
 
 import asyncio
+import hmac
+import json
 from pathlib import Path
 
 from aiohttp import web
 
 from .controller import CommandRejected
 from .protocol import ProtocolError, decode, exact_fields, is_id, validate_settings
+from .station import FIRMWARE_LIMIT, StationBusy
 
 
 DASHBOARD = Path(__file__).resolve().parent.parent / "operator"
@@ -54,6 +57,54 @@ def create_app(controller):
         if not path or not path.exists():
             return failure("NO_RESULTS", 404)
         return web.FileResponse(path)
+
+    async def station(request):
+        if not same_origin(request) or request.content_type != "application/json":
+            return failure("FORBIDDEN", 403)
+        try:
+            body = decode(await request.read())
+            if body.get("gateway_id") != controller.gateway_id:
+                return failure("STALE_GATEWAY", 409)
+            controller.inspector.request(body.get("action"), body.get("value"))
+        except StationBusy as error:
+            return failure("BUSY", 409, str(error))
+        except (ProtocolError, ValueError) as error:
+            return failure("BAD_REQUEST", 400, str(error))
+        return web.json_response({"ok": True})
+
+    async def firmware(request):
+        if not same_origin(request) or request.content_type != "application/octet-stream":
+            return failure("FORBIDDEN", 403)
+        accounts = Path(".local/accounts.json")
+        expected = json.loads(accounts.read_text())["operator"] if accounts.exists() else None
+        given = request.headers.get("X-Operator-Password", "")
+        if not expected or not hmac.compare_digest(given.encode(), expected.encode()):
+            return failure("BAD_PASSWORD", 401, "The operator password is wrong")
+        image = bytearray()
+        async for chunk in request.content.iter_chunked(65536):
+            image.extend(chunk)
+            if len(image) > FIRMWARE_LIMIT:
+                return failure("TOO_LARGE", 413, "The image does not fit the update slot")
+        try:
+            controller.inspector.start_update(bytes(image))
+        except StationBusy as error:
+            return failure("BUSY", 409, str(error))
+        except ValueError as error:
+            return failure("BAD_IMAGE", 400, str(error))
+        return web.json_response(controller.inspector.ota, status=202)
+
+    async def twin(request):
+        page = DASHBOARD / "twin" / "index.html"
+        return web.FileResponse(page if page.exists() else DASHBOARD / "index.html")
+
+    async def batches(request):
+        return web.json_response(controller.evidence.batches())
+
+    async def batch_events(request):
+        events = controller.evidence.batch(request.match_info["batch_id"])
+        if events is None:
+            return failure("UNKNOWN_BATCH", 404)
+        return web.json_response(events)
 
     async def state(request):
         return web.json_response(controller.snapshot())
@@ -117,9 +168,16 @@ def create_app(controller):
         return socket
 
     app.add_routes([
-        web.get("/", index),
+        web.get("/", twin),
+        web.get("/classic", index),
+        web.get("/twin", twin),
+        web.get("/twin/", twin),
+        web.get("/api/batches", batches),
+        web.get("/api/batches/{batch_id}", batch_events),
         web.get("/paho.js", mqtt_js),
         web.post("/api/benchmark", benchmark),
+        web.post("/api/station", station),
+        web.post("/api/firmware", firmware),
         web.get("/benchmark.csv", csv_results),
         web.get(r"/{name:console\.css|console\.js}", asset),
         web.get("/api/state", state),
@@ -127,6 +185,8 @@ def create_app(controller):
         web.post("/api/commands", command),
         web.get("/ws", websocket),
     ])
+    if (DASHBOARD / "twin" / "assets").is_dir():
+        app.router.add_static("/twin/assets", DASHBOARD / "twin" / "assets")
     return app
 
 

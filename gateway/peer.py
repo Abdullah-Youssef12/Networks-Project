@@ -3,7 +3,7 @@
 import asyncio
 from dataclasses import dataclass, field
 
-from .protocol import ProtocolError, correlation, new_id, station_settings, validate
+from .protocol import MANAGEMENT, ProtocolError, correlation, new_id, station_settings, validate
 
 
 class StationFailure(RuntimeError):
@@ -21,10 +21,11 @@ class Pending:
     delivered: bool = False
     accepted: bool = False
     terminal: dict | None = None
+    timeout: float = 3.0
 
     @property
     def deadline(self):
-        return self.sent_at + (self.service_s if self.accepted else 0) + 3
+        return self.sent_at + (self.service_s if self.accepted else 0) + self.timeout
 
 
 class Peer:
@@ -46,6 +47,14 @@ class Peer:
         self.hello_start = self.next_send = 0.0
         self.ready_event = asyncio.Event()
         self.tasks = set()
+        self.attached_at = 0.0
+        self.manage = lambda message: None
+        self.sample = {}
+        self.rtt_ms = None
+
+    @property
+    def timeout(self):
+        return getattr(self.channel, "timeout", 3.0)
 
     def message(self, kind, **fields):
         return {"v": 1, "type": kind, "device": self.device,
@@ -53,6 +62,11 @@ class Peer:
 
     def trace(self, *args):
         self.evidence.trace(self.device, *args)
+        direction, raw, message = args[:3]
+        if (message and message["type"] != "heartbeat" and message["type"] != "power"
+                and getattr(self.channel, "cipher", None)):
+            self.sample[direction] = {"type": message["type"], "size": len(raw),
+                                      "wire": raw[:96].hex(), "plain": message}
         if args[-1] and args[0] == "discard":
             self.event("frame_discarded", {"device": self.device}, error=args[-1])
 
@@ -60,6 +74,8 @@ class Peer:
         previously_ready = self.ready
         self.ready = False
         self.ready_event.clear()
+        if getattr(self.channel, "cipher", None):
+            self.channel.boot = None
         self.session = new_id()
         self.boot_id = self.last_seen = None
         self.heartbeat_counter = -1
@@ -76,18 +92,39 @@ class Peer:
 
     async def attach(self, channel):
         if self.channel is not None:
-            self.event("extra_connection_rejected", {"device": self.device})
-            await channel.close()
-            return
+            # A healthy link is never displaced. A silent one (board rebooted, slept
+            # or changed network without closing) is replaced by the new connection.
+            latest = self.last_seen if self.last_seen is not None else self.attached_at
+            if self.clock() - latest < self.timeout:
+                self.event("extra_connection_rejected", {"device": self.device})
+                await channel.close()
+                return
+            old = self.channel
+            self._lose("LINK_REPLACED")
+            self.channel = None
+            await old.close()
         self.channel = channel
+        self.attached_at = self.clock()
         self.renew()
         try:
             await channel.run(self.receive, self.trace)
         except (OSError, EOFError, TimeoutError, ProtocolError) as error:
             self.event("link_closed", {"device": self.device}, error=str(error) or type(error).__name__)
         finally:
-            self.channel = None
-            self._lose("LINK_DISCONNECTED")
+            if self.channel is channel:
+                self.channel = None
+                self._lose("LINK_DISCONNECTED")
+            await channel.close()
+
+    async def sleep(self):
+        """The station announced deep sleep: drop the link without reporting a failure."""
+        channel, self.channel = self.channel, None
+        self.ready = False
+        self.ready_event.clear()
+        self.boot_id = self.last_seen = None
+        for operation in self.pending.values():
+            operation.changed.set()
+        if channel:
             await channel.close()
 
     def _lose(self, code):
@@ -103,15 +140,22 @@ class Peer:
         now = self.clock()
         if self.channel is None:
             return
-        if self.last_seen is not None and now - self.last_seen >= 3:
+        if self.last_seen is not None and now - self.last_seen >= self.timeout:
             if self.ready:
                 self._lose("HEARTBEAT_TIMEOUT")
+            if getattr(self.channel, "relay", False):
+                await self.channel.close()
+                return
             self.renew()
+        elif getattr(self.channel, "relay", False):
+            if self.last_seen is None and now - self.attached_at >= self.timeout:
+                await self.channel.close()
+                return
         if now < self.next_send:
             return
         self.next_send = now + 1
         if self.boot_id is None:
-            if now - self.hello_start >= 3:
+            if now - self.hello_start >= self.timeout:
                 self.renew()
                 self.next_send = now + 1
             self.send_soon(self.message("hello"))
@@ -159,6 +203,8 @@ class Peer:
         kind = message["type"]
         if kind == "hello":
             if self.boot_id is None:
+                if getattr(self.channel, "cipher", None):
+                    self.channel.boot = bytes.fromhex(message["boot_id"])
                 self.boot_id = message["boot_id"]
                 self.last_seen = self.clock()
                 self.next_send = self.last_seen
@@ -171,6 +217,9 @@ class Peer:
             return
         if kind == "heartbeat":
             self.receive_heartbeat(message)
+            return
+        if kind in MANAGEMENT:
+            self.manage(message)
             return
         if not self.ready:
             self._stale(message, "link not ready")
@@ -209,6 +258,7 @@ class Peer:
             stage = message["stage"]
             if stage == "delivered":
                 if not pending.delivered:
+                    self.rtt_ms = round((self.clock() - pending.sent_at) * 1000)
                     self.event("station_stage", message, stage=stage)
                 pending.delivered = True
             elif stage == "accepted":
@@ -234,7 +284,8 @@ class Peer:
         if not self.ready or request["session_id"] != self.session:
             raise StationFailure("LINK_NOT_READY")
         key = correlation(request)
-        pending = Pending(request, self.clock(), self.session, service_ms / 1000, on_done)
+        pending = Pending(request, self.clock(), self.session, service_ms / 1000, on_done,
+                          timeout=self.timeout)
         self.pending[key] = pending
         sends = 0
         try:
@@ -246,7 +297,7 @@ class Peer:
                 if now >= pending.deadline:
                     raise StationFailure("OPERATION_TIMEOUT")
                 retry_base = pending.sent_at + (pending.service_s if pending.accepted else 0)
-                send_at = pending.sent_at if sends == 0 else retry_base + sends
+                send_at = pending.sent_at if sends == 0 else retry_base + sends * pending.timeout / 3
                 if sends < 3 and now >= send_at:
                     sends += 1
                     self.event("request_sent", request, attempt=sends, operation=request["type"])
@@ -271,8 +322,8 @@ class Peer:
         finally:
             self.pending.pop(key, None)
 
-    async def wait_ready(self):
-        async with asyncio.timeout(4):
+    async def wait_ready(self, limit=None):
+        async with asyncio.timeout(limit or self.timeout + 1):
             await self.ready_event.wait()
 
     async def shutdown(self):

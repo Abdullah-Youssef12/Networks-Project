@@ -200,6 +200,8 @@ class Benchmark:
             return {"mode": action}
         if c.mode != "benchmark" or not c.links_healthy:
             raise ValueError("Select benchmarking and connect stations")
+        if c.inspector.path == "relay":
+            raise ValueError("Benchmarking needs the inspector on the direct link")
         if action == "single":
             common.update(("kind", "protocol", "size", "rate"))
         if set(body) - common - {"resume"}:

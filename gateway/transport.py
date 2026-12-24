@@ -3,7 +3,9 @@
 import asyncio
 from contextlib import suppress
 
-from .protocol import ProtocolError, SlipDecoder, read_atr, read_tcp, slip_frame, tcp_frame
+from .protocol import (MAX_BODY, ProtocolError, SlipDecoder, decode, encode, read_atr, read_frame,
+                       slip_frame)
+from .secure import FROM_GATEWAY, MAGIC, NO_BOOT, OVERHEAD
 
 
 class BenchmarkChannel:
@@ -23,34 +25,140 @@ class BenchmarkChannel:
         return raw
 
 
-class TcpChannel(BenchmarkChannel):
-    def __init__(self, reader, writer):
+class SealedChannel:
+    """Message coding for a station link, encrypted when a cipher is supplied.
+
+    The gateway learns `boot` from the inspector's hello. The inspector side is
+    created with its own boot ID and keeps it.
+    """
+
+    cipher = None
+    boot = None
+
+    def wrap(self, message):
+        plain = encode(message)
+        if not self.cipher:
+            return plain
+        hello = message.get("type") == "hello" and self.cipher.sender == FROM_GATEWAY
+        return self.cipher.seal(plain, NO_BOOT if hello else self.boot or NO_BOOT)
+
+    def unwrap(self, body):
+        """Return a message, or None for an announcement. Raise on anything untrusted."""
+        if not self.cipher:
+            return decode(body)
+        plain, boot = self.cipher.open(body)
+        message = decode(plain)
+        kind = message.get("type")
+        if self.cipher.sender == FROM_GATEWAY:
+            if kind == "announce":
+                return None
+            current = boot.hex() == message.get("boot_id") if kind == "hello" else boot == self.boot
+        else:
+            current = boot == self.boot or (kind == "hello" and boot == NO_BOOT)
+        if not current:
+            raise ProtocolError("message belongs to a different inspector boot")
+        return message
+
+    def deliver(self, body, raw, receive, trace):
+        try:
+            message = self.unwrap(body)
+        except ProtocolError as error:
+            if not self.cipher:
+                raise
+            trace("discard", raw, None, None, str(error))
+            return
+        if message is not None:
+            trace("rx", raw, message, None, None)
+            receive(message)
+
+
+class TcpChannel(SealedChannel, BenchmarkChannel):
+    timeout = 3.0
+    relay = False
+
+    def __init__(self, reader, writer, cipher=None, boot=None):
         self.reader = reader
         self.writer = writer
+        self.cipher = cipher
+        self.boot = boot
         self.lock = asyncio.Lock()
 
     async def run(self, receive, trace):
         while True:
-            message, raw = await read_tcp(self.reader)
-            if isinstance(message, bytes):
+            body, raw = await read_frame(self.reader, MAX_BODY + (OVERHEAD if self.cipher else 0)
+                                         if not self.accepts_blobs else 8192)
+            if len(body) in (26, 74, 138) and body[0] not in (ord("{"), MAGIC):
                 if self.receive_test:
-                    self.receive_test(message)
+                    self.receive_test(body)
                 continue
-            trace("rx", raw, message, None, None)
-            receive(message)
+            if self.cipher and self.accepts_blobs and self.receive_blob(body):
+                continue
+            self.deliver(body, raw, receive, trace)
 
-    async def send(self, message, trace):
-        raw = tcp_frame(message)
-        async with self.lock, asyncio.timeout(1):
+    accepts_blobs = False  # set by the software inspector for firmware chunks
+
+    def receive_blob(self, body):
+        return False
+
+    async def write_body(self, body):
+        raw = len(body).to_bytes(4, "big") + body
+        async with self.lock, asyncio.timeout(3):
             self.writer.write(raw)
             await self.writer.drain()
-            trace("tx", raw, message, None, None)
+        return raw
+
+    async def send(self, message, trace):
+        raw = await self.write_body(self.wrap(message))
+        trace("tx", raw, message, None, None)
+
+    async def send_blob(self, data):
+        await self.write_body(self.cipher.seal(data, self.boot or NO_BOOT) if self.cipher else data)
 
     async def close(self):
         self.writer.close()
         with suppress(OSError, TimeoutError):
             async with asyncio.timeout(1):
                 await self.writer.wait_closed()
+
+
+class RelayChannel(SealedChannel):
+    """The inspector reached through the MQTT broker, from any other network."""
+
+    timeout = 8.0
+    relay = True
+    receive_test = None
+
+    def __init__(self, publish, cipher):
+        self.publish = publish
+        self.cipher = cipher
+        self.inbox = asyncio.Queue()
+        self.closed = False
+
+    async def run(self, receive, trace):
+        while (body := await self.inbox.get()) is not None:
+            self.deliver(body, body, receive, trace)
+        raise EOFError("relay link closed")
+
+    async def send(self, message, trace):
+        raw = self.wrap(message)
+        self._publish(raw)
+        trace("tx", raw, message, None, None)
+
+    async def send_blob(self, data):
+        self._publish(self.cipher.seal(data, self.boot or NO_BOOT))
+
+    def _publish(self, raw):
+        if self.closed:
+            raise OSError("relay link closed")
+        self.publish(raw)
+
+    async def send_test(self, record):
+        raise ConnectionError("Benchmarking needs the inspector on the direct link")
+
+    async def close(self):
+        if not self.closed:
+            self.closed = True
+            self.inbox.put_nowait(None)
 
 
 class SerialChannel(BenchmarkChannel):

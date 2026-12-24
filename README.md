@@ -1,5 +1,9 @@
 # Networks Abdullah
 
+## Dashboard and project bonus
+
+The gateway serves a 3D digital twin of the line at `/`, with the earlier dashboard at `/classic`. See the [bonus and twin guide](docs/bonus.md) for setup, the demonstration steps and limits.
+
 ## Milestone 2
 
 See the [physical setup, authenticated MQTT, benchmark matrix and demo guide](docs/milestone-2.md). The new console supports both Production and Benchmarking. The original production-only setup follows.

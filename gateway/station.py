@@ -10,6 +10,7 @@ from .transport import RelayChannel
 
 CHUNK = 4096
 WINDOW = 4
+CHECK_IN_GRACE_S = 25  # allowed beyond the announced wake time before B counts as lost
 FIRMWARE_LIMIT = 1_310_720  # one OTA slot
 MARKER = re.compile(rb"MCT431FW:([0-9A-Za-z._-]{1,24})\x00")
 
@@ -26,6 +27,7 @@ class Inspector:
         self.peer.manage = self.receive
         self.info = {}
         self.sleeping = None
+        self.grace_s = CHECK_IN_GRACE_S
         self.idle_s = 120
         self.sensor_request = "keep"
         self.wake_requested = False
@@ -104,11 +106,21 @@ class Inspector:
             c.enter_fault("SENSOR_FAILURE" if reason == "sensor" else "STATION_SLEPT", {"device": "B"})
         await self.peer.sleep()
 
+    def expire_sleep(self):
+        """A sleeping board and an unpowered one are both silent; a missed check-in tells them apart."""
+        if not self.sleeping or self.peer.channel is not None:
+            return
+        if self.peer.clock() - self.sleeping["since"] <= self.sleeping["wake_s"] + self.grace_s:
+            return
+        self.controller.event("station_lost", {"device": "B"}, slept=self.sleeping["reason"])
+        self.sleeping, self.wake_requested = None, False
+
     async def tick(self):
         """Repeat the current wishes; every message is safe to receive twice."""
         if self.peer.channel is None and self.path_sent:
             # The inspector left to change networks. If it falls back, do not send it away again.
             self.desired_path, self.path_sent = None, False
+        self.expire_sleep()
         if self.peer.boot_id is None or self.peer.channel is None:
             return
         if self.wake_requested and self.peer.ready and not self.controller.phase:

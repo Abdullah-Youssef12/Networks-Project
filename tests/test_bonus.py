@@ -132,6 +132,24 @@ class BonusTests(IntegrationTests):
         await wait_for(lambda: (self.snapshot()["batch"] or {}).get("outcome"), 15)
         self.assertEqual(self.snapshot()["batch"]["outcome"], "COMPLETED")
 
+    async def test_sleeping_inspector_that_loses_power_is_reported_disconnected(self):
+        await self.open_bench()
+        inspector, station = self.controller.inspector, self.stations["B"]
+        nap = station.nap
+
+        async def unplugged(reason):
+            await nap(reason)
+            station.restart_after = None  # never checks in again
+
+        station.nap = unplugged
+        inspector.grace_s = 1
+        inspector.idle_s = 1
+        await wait_for(lambda: inspector.sleeping)
+        self.assertTrue(self.controller.ready)
+        await wait_for(lambda: not inspector.sleeping, 10)
+        self.assertFalse(self.controller.ready)
+        self.assertFalse(self.snapshot()["devices"]["B"]["connected"])
+
     async def test_firmware_update_restarts_on_the_new_version(self):
         await self.open_bench()
         inspector = self.controller.inspector

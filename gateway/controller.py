@@ -215,7 +215,7 @@ class Controller:
         inspector = self.inspector
         if not self.peers["B"].ready and inspector.wakeable:
             inspector.wake_requested = True
-            await self.peers["B"].wait_ready(inspector.sleeping["wake_s"] + 25)
+            await self.peers["B"].wait_ready(inspector.sleeping["wake_s"] + inspector.grace_s)
         for peer in self.peers.values():
             peer.renew()
         await self._both(*(peer.wait_ready() for peer in self.peers.values()))

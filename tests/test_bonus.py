@@ -112,13 +112,34 @@ class BonusTests(IntegrationTests):
         await wait_for(lambda: self.controller.ready and not inspector.sleeping)
         self.assertTrue(inspector.info["sensor_ok"])
 
-    async def test_sensor_failure_during_a_batch_faults_it(self):
+    async def test_one_stop_ends_a_batch_held_for_a_failed_sensor(self):
         await self.open_bench()
-        await self.start(target=20, production_ms=400, inspection_ms=100)
-        await wait_for(lambda: self.snapshot()["state"] == "Running")
+        await self.start(target=10, production_ms=400, inspection_ms=100)
+        await wait_for(lambda: self.snapshot()["state"] == "Running"
+                       and self.snapshot()["batch"]["produced"] >= 2)
         self.controller.inspector.request("sensor_fail")
         await wait_for(lambda: self.snapshot()["fault"] == "SENSOR_FAILURE")
-        self.assertEqual(self.snapshot()["batch"]["outcome"], "FAULTED")
+        response = await self.send("stop")
+        await self.terminal((await response.json())["cmd_id"])
+        state = self.snapshot()
+        self.assertEqual((state["state"], state["fault"], state["batch"]["outcome"], state["ready"]),
+                         ("Idle", None, "STOPPED", False))
+        self.controller.inspector.request("sensor_clear")
+        await wait_for(lambda: self.controller.ready, 20)
+        self.assertEqual(self.snapshot()["state"], "Idle")
+
+    async def test_batch_waits_for_a_failed_sensor_and_resumes_after_repair(self):
+        await self.open_bench()
+        await self.start(target=10, production_ms=400, inspection_ms=100)
+        await wait_for(lambda: self.snapshot()["state"] == "Running"
+                       and self.snapshot()["batch"]["produced"] >= 2)
+        self.controller.inspector.request("sensor_fail")
+        await wait_for(lambda: self.snapshot()["fault"] == "SENSOR_FAILURE")
+        await asyncio.sleep(3)  # B wakes, finds the sensor still failed, sleeps again
+        self.assertTrue(self.snapshot()["batch"]["suspended"])
+        self.assertEqual(self.snapshot()["state"], "Fault")
+        self.controller.inspector.request("sensor_clear")
+        await self.assert_resumed_and_complete()
 
     async def test_idle_inspector_sleeps_and_start_wakes_it(self):
         await self.open_bench()

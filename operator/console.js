@@ -175,7 +175,8 @@ function render(data) {
   label("state", data.phase || data.state);
   byId("state").dataset.state = data.state;
   label("depth", data.queue.depth + " / " + data.queue.capacity);
-  if (data.fault) setNotice("Fault · " + data.fault, true);
+  const held = data.batch?.suspended ? " · waiting for the station, the batch will continue" : "";
+  if (data.fault) setNotice("Fault · " + data.fault + held, true);
   else if (byId("notice").textContent.startsWith("Fault ·")) setNotice();
   const batch = data.batch;
   const inspected = (batch?.accepted || 0) + (batch?.rejected || 0);

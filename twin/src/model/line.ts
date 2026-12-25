@@ -28,6 +28,7 @@ export function fromSnapshot(s: Snapshot): Line {
     let slot = 0;
     if (part.verdict) place = part.verdict === "PASS" ? "pass" : "fail";
     else if (part.stage === "inspecting" && part.job_id === s.queue.active_job_id) place = "inspect";
+    else if (part.stage === "interrupted") place = "inspect";  // waits under the inspector for B
     else if (part.stage === "waiting" && waiting.includes(part.part_id)) {
       place = "queue";
       slot = waiting.indexOf(part.part_id);
@@ -43,7 +44,7 @@ export function fromSnapshot(s: Snapshot): Line {
     a: {up: s.devices.A.connected},
     b: {
       up: s.devices.B.connected, asleep: s.station.sleeping?.reason ?? null,
-      busy: s.queue.active_job_id !== null, path: s.devices.B.connected ? s.station.path : null,
+      busy: s.queue.active_job_id !== null && !batch?.suspended, path: s.devices.B.connected ? s.station.path : null,
     },
   };
 }
@@ -84,6 +85,9 @@ export function fromEvents(batchId: string, events: GatewayEvent[], at: number):
     } else if (e.kind === "verdict" && id !== null) {
       const verdict = e.data.verdict as Verdict;
       parts.set(id, {id, jobId: e.job_id, place: verdict === "PASS" ? "pass" : "fail", slot: 0, verdict});
+    } else if (e.kind === "batch_resumed") {
+      state = e.data.state;
+      fault = null;
     } else if (e.kind === "batch_outcome") {
       outcome = e.data.outcome;
       state = outcome === "FAULTED" ? "Fault" : "Idle";

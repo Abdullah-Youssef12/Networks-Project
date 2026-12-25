@@ -18,6 +18,9 @@ LIMITS = {
     "target": (1, 1000), "production_ms": (1, 60000), "inspection_ms": (1, 60000),
     "k": (-2**31, 2**31 - 1), "n": (1, 2**31 - 1),
 }
+# Operators choose the five settings above. The gateway adds where A starts counting:
+# 1 for a new batch, later when it resumes one, target + 1 when every part is already made.
+STATION_LIMITS = {**LIMITS, "first_part": (1, 1001)}
 ERRORS = {"BAD_STATE", "ID_CONFLICT", "QUEUE_FULL", "BAD_CONFIG",
           "STALE_BATCH", "CANCELLED", "DEVICE_ERROR", "OUT_OF_ORDER"}
 
@@ -87,8 +90,8 @@ def exact_fields(obj, expected):
 def validate_settings(obj, keys=LIMITS.keys()):
     exact_fields(obj, keys)
     for key in keys:
-        if not integer(obj[key], *LIMITS[key]):
-            raise ProtocolError(f"{key} must be an integer in {LIMITS[key]}")
+        if not integer(obj[key], *STATION_LIMITS[key]):
+            raise ProtocolError(f"{key} must be an integer in {STATION_LIMITS[key]}")
 
 
 def _unique_object(pairs):
@@ -140,7 +143,7 @@ def correlation(message):
 
 
 def station_settings(device):
-    return {"target", "production_ms"} if device == "A" else {"inspection_ms", "k", "n"}
+    return {"target", "production_ms", "first_part"} if device == "A" else {"inspection_ms", "k", "n"}
 
 
 def validate(obj, device, from_station):

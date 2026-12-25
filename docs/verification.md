@@ -9,7 +9,8 @@
 | Pause, Resume, Stop | Pause gates new work and lets the active inspection finish. Resume keeps the batch ID. Stop freezes counts. |
 | Saturation | One active inspection and four waiting parts are allowed. The next unique part causes `QUEUE_FULL`. |
 | Retry and liveness | Lost ACKs/results replay with the same ID and one simulated execution. Maximum three sends. Heartbeat replay does not extend liveness. |
-| Link failure and stale replies | USB-style or TCP disconnect fences the batch. Old-session verdicts leave new counts intact. |
+| Link failure and stale replies | USB-style or TCP disconnect holds the batch, which resumes when both stations return. Old-session verdicts leave counts intact. |
+| Resume after a fault | B lost, A lost, both lost, lost while Paused, after the last part, again during the resume, and a failed then repaired sensor each end with every part counted once. Stop ends a held batch. |
 
 The capture script sends Start over HTTP and follows live WebSocket state. It verifies all ten job exchanges in a real Npcap loopback recording. Open `inspection.pcapng` in Wireshark. `frame-index.csv` and `annotation.md` identify request, delivery, acceptance and result frames. Match `job_id` across those files and `events.csv`. `serial.jsonl` holds the raw serial-style bytes and decoded SLIP/ATR frames. The queue plot uses seconds and waiting parts. The simulator computes verdicts in the B stand-in and labels the complete run as simulated.
 

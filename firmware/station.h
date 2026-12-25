@@ -70,6 +70,7 @@ struct Request {
   Id batch;
   uint16_t part = 0;
   uint16_t target = 0;
+  uint16_t firstPart = 1;  // A only: later than 1 when a batch is resumed
   uint32_t duration = 0;
   int32_t k = 0;
   int32_t n = 0;
@@ -77,7 +78,7 @@ struct Request {
   bool operator==(const Request &other) const {
     return operation == other.operation && id == other.id && batch == other.batch &&
            part == other.part && target == other.target && duration == other.duration &&
-           k == other.k && n == other.n;
+           k == other.k && n == other.n && firstPart == other.firstPart;
   }
 };
 
@@ -101,8 +102,10 @@ inline bool readConfig(JsonObjectConst message, char device, Request &request) {
   if (!number(message[timeKey], 1, 60000)) return false;
   request.duration = message[timeKey].as<uint32_t>();
   if (device == 'A') {
-    if (message.size() != 8 || !number(message["target"], 1, MAX_PARTS)) return false;
+    if (message.size() != 9 || !number(message["target"], 1, MAX_PARTS) ||
+        !number(message["first_part"], 1, message["target"].as<uint16_t>() + 1)) return false;
     request.target = message["target"].as<uint16_t>();
+    request.firstPart = message["first_part"].as<uint16_t>();
   } else {
     if (message.size() != 9 || !number(message["k"], INT32_MIN, INT32_MAX) ||
         !number(message["n"], 1, INT32_MAX)) return false;
@@ -253,6 +256,7 @@ class Station {
         if (*device == 'A') {
           result["target"] = request.target;
           result["production_ms"] = request.duration;
+          result["first_part"] = request.firstPart;
         } else {
           result["inspection_ms"] = request.duration;
           result["k"] = request.k;

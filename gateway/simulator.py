@@ -250,6 +250,7 @@ class SoftwareStation:
         if kind == "config":
             self.batch = request["batch_id"]
             self.settings = {name: request[name] for name in station_settings(self.name)}
+            self.next_part = self.settings.get("first_part", 1)
             result = dict(self.settings)
         elif kind == "pause":
             self.paused = True

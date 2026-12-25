@@ -46,6 +46,6 @@ export function collectTimes(snapshot: Snapshot) {
     if (e.kind === "operator_stage" && e.stage === "completed" && e.data.result?.state === "Running") started ??= e.at_ms;
     if (e.kind === "batch_outcome") ended ??= e.at_ms;
   }
-  paused ||= snapshot.state === "Paused";
+  paused ||= snapshot.state === "Paused" || !!snapshot.batch?.interruptions;  // an interrupted run has no fair time
   useLive.setState({times: {batch, parts, started, ended, paused}});
 }

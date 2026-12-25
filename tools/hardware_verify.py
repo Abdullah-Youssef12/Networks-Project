@@ -228,10 +228,10 @@ class Verification:
         await wait_for(lambda: self.state()["state"] == "Fault", 7)
         assert self.state()["fault"] in {"LINK_DISCONNECTED", "LINK_WRITE_FAILED"}, self.state()
         await self.screenshot("Fault", "tcp-disconnect", self.state()["fault"])
-        await wait_for(lambda: b.ready, 12)
-        await self.settled(await self.command("stop"))
-        assert self.controller.ready, self.state()
-        return None, "Replayed old completion at ingress; closed the real TCP socket, reconnected, and recovered via Stop"
+        await wait_for(lambda: self.current()["outcome"] == "COMPLETED", 45)
+        assert (self.current()["accepted"], self.current()["rejected"]) == (7, 3), self.current()
+        assert self.current()["interruptions"] == 1 and self.controller.ready, self.state()
+        return None, "Replayed old completion at ingress; closed the real TCP socket; the batch resumed and completed 7/3"
 
     async def overload(self):
         await self.settled(await self.command("start", **{
@@ -296,9 +296,9 @@ class Verification:
         finally:
             board.receive_heartbeat = receive_heartbeat
         assert dropped >= 2, dropped
-        await wait_for(lambda: board.ready, 10)
-        await self.settled(await self.command("stop"))
-        return None, f"Ignored {dropped} physical B heartbeats at ingress; GUI displayed HEARTBEAT_TIMEOUT and Stop recovered"
+        await wait_for(lambda: self.current()["outcome"] == "COMPLETED", 45)
+        assert (self.current()["accepted"], self.current()["rejected"]) == (7, 3), self.current()
+        return None, f"Ignored {dropped} physical B heartbeats at ingress; GUI displayed HEARTBEAT_TIMEOUT and the batch resumed"
 
     async def trace_batch(self, batch, inspection_times, label):
         batch_id = batch["batch_id"]
@@ -322,7 +322,7 @@ class Verification:
                   and "result" in json.loads(r["data_json"])
                   and "ok" not in (json.loads(r["data_json"])["result"] or {})
                   and not r["job_id"]}
-        assert config == {"A": {k: settings[k] for k in ("target", "production_ms")},
+        assert config == {"A": {**{k: settings[k] for k in ("target", "production_ms")}, "first_part": 1},
                           "B": {k: settings[k] for k in ("inspection_ms", "k", "n")}}, config
 
         jobs = {p["job_id"]: str(p["part_id"]) for p in batch["parts"]}

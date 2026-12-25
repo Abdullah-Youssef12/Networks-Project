@@ -94,7 +94,11 @@ For a convincing OTA proof, power B from a phone charger instead of the laptop.
 | Network drop | Sleeps 15, 30, then 60 s | Automatically |
 | Inactivity | Reports, sleeps, checks in every 15 s | Start batch or Wake |
 
-A sensor failure during a batch raises Fault `SENSOR_FAILURE`. The operator presses Stop before a new batch, so old results are never counted.
+A sensor failure during a batch raises Fault `SENSOR_FAILURE` and holds the batch.
+
+### Resuming a batch
+
+A lost station (`LINK_DISCONNECTED`, `HEARTBEAT_TIMEOUT`, `LINK_WRITE_FAILED`, `DEVICE_RESTARTED`) or a failed sensor during Running or Paused puts the line in Fault without ending the batch. Finished verdicts stay. When both boards are healthy again the gateway opens new sessions, sends both their settings and continues: A starts at the next part number (`first_part`), and the part B had not finished is inspected again under a new job ID. Old-session replies are still ignored. A line that was Paused returns to Paused. Stop ends a held batch at any time and returns to Idle at once, even while a station is away; Start stays disabled until both are healthy. A full queue, parts out of order, conflicting replies, and operation or production timeouts still end the batch. The batch is held in the gateway's memory, so restarting the gateway loses it.
 
 **Network choice.** B saves a path only after it reaches the gateway there. When its saved path keeps failing, one attempt in four uses the other network.
 

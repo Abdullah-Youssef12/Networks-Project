@@ -71,6 +71,8 @@ stateDiagram-v2
   Paused --> Idle: Stop
   Running --> Fault: Overflow, timeout or disconnect
   Paused --> Fault: Link loss
+  Fault --> Running: Station back, batch resumes
+  Fault --> Paused: Station back, was paused
   Fault --> Idle: Stop and fresh sessions
   Idle --> BenchmarkReady: Select Benchmarking
   BenchmarkReady --> Measuring: Run

@@ -58,6 +58,10 @@ export function App() {
   useEffect(() => { if (demo) setNetwork(demo.view === "network"); }, [step]);
   const focus: Focus = network ? "network" : line.state === "Fault" ? (line.a.up ? "b" : "a") : demo?.focus ?? "line";
   const fault = snapshot?.fault;
+  const missing = snapshot?.batch?.suspended ? [!snapshot.devices.A.connected && "A",
+    (!snapshot.devices.B.connected || snapshot.station.info.sensor_ok === false) && "B"].filter(Boolean) : null;
+  const waiting = !missing ? "" : missing.length
+    ? " · waiting for station " + missing.join(" and ") + ", the batch will continue" : " · restoring the batch";
   return (
     <div className="app" data-bright={bright}>
       <Header bright={bright} setBright={setBright} />
@@ -70,7 +74,7 @@ export function App() {
           </Suspense> : <p className="loading">This browser cannot draw 3D. <a href="/classic">Open the classic dashboard</a>.</p>}
         </div>
         {(fault || notice) && <p className="notice" id="notice" role="status" data-alert={!!fault || !!notice?.alert}>
-          {fault ? "Fault · " + fault : notice!.text}</p>}
+          {fault ? "Fault · " + fault + waiting : notice!.text}</p>}
         {!bench && !network && step === null && <Hud line={line} events={shown} verdicts={verdicts} />}
         {network && !play && !bench && <Wire />}
         {step !== null && !bench && <Demo step={step} setStep={setStep} openBoard={() => { setSelection(null); setPanel("board"); }}

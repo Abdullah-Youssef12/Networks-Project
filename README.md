@@ -55,6 +55,7 @@ stateDiagram-v2
     Idle --> Fault: Setup fails after Start
     Running --> Fault: Overflow, deadline or link failure
     Paused --> Fault: Deadline or link failure
+    Fault --> Running: Lost station returns, batch resumes
     Fault --> Idle: Stop and fresh healthy sessions
 ```
 

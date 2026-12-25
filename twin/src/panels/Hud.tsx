@@ -40,11 +40,12 @@ export function Hud({line, events, verdicts}: {line: Line; events: GatewayEvent[
   const share = inspected ? line.accepted / inspected : null;
   const span = verdicts.length > 1 ? verdicts[verdicts.length - 1] - verdicts[0] : 0;
   const rate = span ? (verdicts.length - 1) * 60000 / span : null;
-  const feed = events.filter(e => e.kind === "verdict" || e.kind === "batch_outcome" ||
+  const feed = events.filter(e => e.kind === "verdict" || e.kind === "batch_outcome" || e.kind === "batch_resumed" ||
     e.kind === "fault" || e.kind.startsWith("station_s") && e.kind !== "station_stage" || e.kind === "station_awake").slice(-4).reverse();
   const describe = (e: (typeof feed)[number]) =>
     e.kind === "verdict" ? "Part " + e.part_id + (e.data.verdict === "PASS" ? " passed" : " failed") :
     e.kind === "batch_outcome" ? "Batch " + String(e.data.outcome).toLowerCase() :
+    e.kind === "batch_resumed" ? "Batch continued at part " + e.data.next_part :
     e.kind === "fault" ? "Fault: " + e.data.code :
     e.kind === "station_sleep" ? "B went to sleep" : e.kind === "station_awake" ? "B woke up" : e.kind.replaceAll("_", " ");
   return (

@@ -17,7 +17,7 @@ Every station message has `v:1`, `type`, `device:"A"|"B"` and `session_id`. All 
 | `hello` | Gateway → station | None |
 | `hello` | Station → gateway | `boot_id` |
 | `heartbeat` | Both | `counter` (unsigned 32-bit, increases from 0 per sender/session) |
-| `config` | Gateway → A | `batch_id`, `cmd_id`, `target`, `production_ms` |
+| `config` | Gateway → A | `batch_id`, `cmd_id`, `target`, `production_ms`, `first_part` |
 | `config` | Gateway → B | `batch_id`, `cmd_id`, `inspection_ms`, `k`, `n` |
 | `start`, `pause`, `resume` | Gateway → A | `batch_id`, `cmd_id` |
 | `stop` | Gateway → A and B | `batch_id`, `cmd_id` (the same ID on both links) |
@@ -49,7 +49,7 @@ Each row is its own length-prefixed TCP record.
 - Use at most three sends. Until accepted, retry at first send + 1000 ms and + 2000 ms with a 3000 ms acceptance deadline. After acceptance, use the remainder of the send budget in the window after the configured service time. Hard deadline is first send + service time + 3000 ms, with zero service time for controls. A matching completion before the applicable deadline may settle work despite missing ACKs. Log unobserved stages.
 - A sends one pending `part` at a time and retries every second with the same batch and part ID, up to three total sends. A stops producing if it cannot settle that notification. While Running below target, the gateway faults if a new part is missing for production time + 3000 ms.
 - A starts after config and Start. Pause gates new production and completes after any pending part notification settles. Resume continues the sequence and can release one elapsed timer. Gateway Pause gates inspection dispatch and lets the active job finish. During pending Start or Resume completion, an observed new part may be routed to B.
-- Stop seals the batch at each station and cancels timers. Accept a matching-session Stop even if config never arrived. Gateway freezes accounting before sending Stop. Fault sends best-effort stops and requires operator Stop and two fresh healthy handshakes before Idle. Late and old-session replies never change counts.
+- Stop seals the batch at each station and cancels timers. Accept a matching-session Stop even if config never arrived. Gateway freezes accounting before sending Stop. Fault sends best-effort stops. If a station was lost or its sensor failed during a batch, the gateway holds the batch and, once both are healthy, sends new sessions, `config` (A with `first_part`, from 1 to target + 1) and `start`. Stop on a held batch renews the sessions and returns to Idle without waiting for them. Otherwise the batch ends and Idle needs operator Stop and two fresh healthy handshakes. Late and old-session replies never change counts.
 
 ## Operator interface
 

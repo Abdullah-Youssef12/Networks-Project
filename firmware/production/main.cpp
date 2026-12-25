@@ -110,7 +110,7 @@ void handleCommand(JsonObjectConst message, Operation operation) {
       batchKnown = true;
       target = request.target;
       productionMs = request.duration;
-      produced = 0;
+      produced = request.firstPart - 1;
       phase = Phase::Configured;
       break;
     case Operation::Start:
@@ -155,7 +155,10 @@ void handlePartAck(JsonObjectConst message) {
 void handleFrame(const uint8_t *frame, size_t frameSize) {
   if (frameSize <= ATR_OVERHEAD) return;
   if (read16(frame)) {
-    if (phase != Phase::Running && phase != Phase::Paused && validTest(frame, frameSize)) {
+    // A finished batch leaves the phase Running, so look for parts still to make or report.
+    const bool producing = (phase == Phase::Running || phase == Phase::Paused) &&
+                           (produced < target || pendingPart);
+    if (!producing && validTest(frame, frameSize)) {
       Serial.write(END);
       for (size_t i = 0; i < frameSize; ++i) writeEscaped(frame[i]);
       Serial.write(END);

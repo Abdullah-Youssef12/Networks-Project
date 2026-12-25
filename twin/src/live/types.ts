@@ -7,6 +7,7 @@ export interface Settings { target: number; production_ms: number; inspection_ms
 
 export interface Batch {
   batch_id: string; settings: Settings; outcome: string | null;
+  suspended: boolean; interruptions: number;
   produced: number; accepted: number; rejected: number; parts: Part[];
 }
 
